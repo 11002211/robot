@@ -41,7 +41,7 @@ class Check extends Cloud {
             return obj("devices",records);
         }
         if(body.has("todo"))return obj("devices",new JSONArray().put(obj("did","demo","resource","test","class","test")));
-        assert Arrays.asList("getBattery","getChargeState","getPos","getCleanInfo","getCleanInfo_V2","getCachedMapInfo").contains(body.getString("cmdName"));
+        assert Arrays.asList("getBattery","getChargeState","getPos","getCleanInfo","getCleanInfo_V2","getCachedMapInfo","getWorkMode","getSpeed","getWaterInfo","getChildLock","getMapInfo_V2","getMajorMap","getMinorMap").contains(body.getString("cmdName"));
         if(pair){
             tries++;
             assert body.getString("cmdName").equals("getBattery");
@@ -78,10 +78,15 @@ class Check extends Cloud {
         c.verify=false;
         c.login(mail,"demoPassword","");
         Match ok=c.resolve(records,records.get(0));
-        assert c.tries==3 && "EU".equals(c.region) && "two".equals(ok.device.getString("did"));
+        assert c.tries==1 && "EU".equals(c.region) && "two".equals(ok.device.getString("did"));
         assert ok.battery.getInt("value")==84;
         c.resolve(c.refresh(),ok.device);
-        assert c.tries==4;
+        assert c.tries==2;
+        assert friendly(new Failure("ECOVACS 1005")).contains("şifre");
+        assert friendly(new Failure("ECOVACS 1012")).contains("kod");
+        assert !friendly(new Failure("Servis 4200")).contains("4200");
+        assert setting(Read.MODE,obj("mode",3)).equals("Süpürüp silme");
+        assert setting(Read.LOCK,obj("on",1)).equals("Açık");
         System.out.println("PASS: login2, verification, resend error, code retry, query allowlist, offline");
     }
 }

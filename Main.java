@@ -17,7 +17,16 @@ public class Main extends Activity {
     final int ink=0xff142e42, teal=0xff006e65;
     LinearLayout page,form,results;
     EditText email,password,code;
-    Button start,send,copy;
+    Button start,send,copy,live,refresh,reset;
+    LinearLayout board,settings;
+    TextView mapTitle,stamp,headline,battery,job,mode,metric;
+    Track track;
+    ScrollView scroll;
+    int generation, samples, changes, failures;
+    boolean running, visible, hasCode, ready;
+    long last, began, delaySum;
+    String previous="", liveReport="", lastStamp="";
+    final android.os.Handler timer=new android.os.Handler(android.os.Looper.getMainLooper());
     TextView status,report,local;
     Cloud cloud;
     JSONObject device;
@@ -31,7 +40,7 @@ public class Main extends Activity {
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(0,dp(14),0,0);parent.addView(l,p);return l;
     }
     TextView label(LinearLayout l,String s,int size,int color){
-        TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);v.setPadding(0,dp(5),0,dp(5));l.addView(v);return v;
+        TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);if(size>=20||size==12)v.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);v.setPadding(0,dp(5),0,dp(5));l.addView(v);return v;
     }
     Button button(LinearLayout l,String s,Runnable fn){
         Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(-1);b.setTextSize(16);
@@ -50,75 +59,100 @@ public class Main extends Activity {
         String id=prefs.getString("installation",null);
         if(id==null){id=UUID.randomUUID().toString().replace("-","");prefs.edit().putString("installation",id).apply();}
         cloud=new Cloud(id);
-        ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(0xffedf3f5);
+        scroll=new ScrollView(this);scroll.setBackgroundColor(0xffedf3f5);
         page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setPadding(dp(16),dp(20),dp(16),dp(28));
         scroll.addView(page);setContentView(scroll);
-        label(page,"ROBOT İZ    /    01     •     TÜRKİYE",13,teal);
-        label(page,"Bağlantı testi",30,ink);
-        label(page,"Yalnızca okuma   ·   Hareket komutu yok",15,ink);
-        status=label(page,"ECOVACS hesabınla giriş yap.",15,teal);
+        LinearLayout hero=box(page,ink);
+        label(hero,"ROBOT İZ    /    0.4     •     TÜRKİYE",12,0xff84e3d8);
+        headline=label(hero,"Robotuna bağlan",24,-1);
+        status=label(hero,"Yalnızca okuma  ·  Hareket komutu yok",14,0xffd9e6f1);
         form=box(page,-1);
-        label(form,"Resmî olmayan test uygulaması. Giriş bilgileri doğrudan ECOVACS servislerine gönderilir. Parola ve oturum anahtarları diske yazılmaz.",14,ink);
+        label(form,"ECOVACS hesabı",20,ink);
+        label(form,"Türkiye bölgesindeki ana hesabını kullan.",14,ink);
         email=field("E-posta",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        password=field("ECOVACS parolası",129);code=field("E-postadaki kod",129);
+        password=field("Şifre",129);code=field("E-postadaki kod",129);
         code.setVisibility(View.GONE);
         send=button(form,"E-posta kodu iste",()->connect(true));send.setVisibility(View.GONE);
-        start=button(form,"Giriş yap ve cihazları bul",()->connect(false));
+        start=button(form,"Giriş yap",()->connect(false));
+        reset=button(form,"Girişe dön",this::resetForm);reset.setVisibility(View.GONE);
+        reset.setBackgroundTintList(android.content.res.ColorStateList.valueOf(ink));
+        label(form,"Bağımsız uygulama. Bilgilerin doğrudan ECOVACS’a iletilir. Şifren ve oturum anahtarların diske kaydedilmez.",13,0xff516677);
+        board=box(page,-1);board.setVisibility(View.GONE);
+        battery=label(board,"",16,teal);
+        job=label(board,"",20,ink);
+        mode=label(board,"",15,ink);
+        mapTitle=label(board,"KONUM",12,teal);
+        track=new Track(this);board.addView(track,-1,dp(220));
+        local=label(board,"",14,ink);
+        stamp=label(board,"",13,teal);
+        live=button(board,"Canlı takibi başlat",()->{if(running)stop("Takip durdu");else beginLive();});
+        metric=label(board,"",13,ink);
+        settings=box(page,-1);settings.setVisibility(View.GONE);
         results=box(page,-1);results.setVisibility(View.GONE);
-        report=label(results,"",16,ink);report.setLineSpacing(dp(4),1);
+        report=label(results,"",15,ink);
+        refresh=button(results,"Durumu yenile",this::scan);
         copy=button(results,"Güvenli raporu kopyala",this::copyReport);
-        local=label(results,"",14,teal);
-        button(page,"Oturumu kapat ve çık",this::finishAndRemoveTask);
+        copy.setBackgroundTintList(android.content.res.ColorStateList.valueOf(ink));
+        button(page,"Çıkış yap",this::finishAndRemoveTask);
+    }
+    void resetForm(){
+        hasCode=false;code.setText("");password.setText("");
+        code.setVisibility(View.GONE);send.setVisibility(View.GONE);reset.setVisibility(View.GONE);
+        password.setVisibility(View.VISIBLE);start.setText("Giriş yap");
+        results.setVisibility(View.GONE);busy(false);status.setText("E-postanı kontrol edip yeniden giriş yap.");
     }
     void copyReport(){
-        ((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Robot İz",summary));
+        ((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Robot İz",summary+liveReport));
         Toast.makeText(this,"Rapor kopyalandı",Toast.LENGTH_SHORT).show();
     }
     void ui(Runnable r){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())r.run();});}
-    static String error(Exception e){
-        if(e instanceof Cloud.Failure)return e.getMessage();
-        if(e instanceof java.net.SocketTimeoutException)return "Zaman aşımı";
-        if(e instanceof javax.net.ssl.SSLException)return "TLS bağlantısı kurulamadı";
-        if(e instanceof java.io.IOException)return "Ağ bağlantısı kurulamadı";
-        if(e instanceof java.security.GeneralSecurityException)return "Doğrulama anahtarı uyumsuz";
-        return "Beklenmeyen yanıt";
+    static String detail(Exception e){
+        return e instanceof Cloud.Failure?e.getMessage():e.getClass().getSimpleName();
     }
     void busy(boolean b){
-        for(int i=0;i<form.getChildCount();i++)form.getChildAt(i).setEnabled(!b); if(code.getVisibility()==View.VISIBLE)email.setEnabled(false);
+        for(int i=0;i<form.getChildCount();i++)form.getChildAt(i).setEnabled(!b);
+        if(code.getVisibility()==View.VISIBLE){
+            email.setEnabled(false);code.setEnabled(!b&&hasCode);start.setEnabled(!b&&hasCode);
+        }
     }
     void connect(boolean requestCode){
         String mail=email.getText().toString().trim(),pass=password.getText().toString(),otp=code.getText().toString().trim();
         if(!android.util.Patterns.EMAIL_ADDRESS.matcher(mail).matches()||(!requestCode&&pass.isEmpty()&&otp.isEmpty())){
-            status.setText("E-posta ve giriş bilgilerini kontrol et.");return;
+            if(!android.util.Patterns.EMAIL_ADDRESS.matcher(mail).matches())email.setError("Geçerli bir e-posta adresi gir.");
+            else if(code.getVisibility()==View.VISIBLE)code.setError("E-postana gelen kodu gir.");
+            else password.setError("Şifreni gir.");return;
         }
-        password.setText("");code.setText("");busy(true);results.setVisibility(View.GONE);
+        password.setText("");code.setText("");busy(true);scroll.smoothScrollTo(0,0);results.setVisibility(View.GONE);
         status.setText(requestCode?"Kod isteniyor…":"Bağlanıyor…");
         worker.execute(()->{
             try{
-                if(requestCode){cloud.send(mail);ui(()->{busy(false);code.requestFocus();status.setText("Gelen kodu gir. Kodu kimseyle paylaşma.");});return;}
+                if(requestCode){cloud.send(mail);ui(()->{hasCode=true;busy(false);send.setText("Yeni kod iste");code.requestFocus();status.setText("Gelen kodu gir. Kodu kimseyle paylaşma.");});return;}
                 cloud.login(mail,pass,otp);
                 List<JSONObject> devices=cloud.list();
                 if(devices.isEmpty())throw new Cloud.Failure("Uygun cihaz bulunamadı");
                 ui(()->choose(devices));
             }catch(Exception e){
-                String msg=error(e);
+                String msg=Cloud.friendly(e);
                 ui(()->{
                     busy(false);
                     if(e instanceof Cloud.NeedCode){
-                        send.setVisibility(View.VISIBLE);code.setVisibility(View.VISIBLE);password.setVisibility(View.GONE);
+                        reset.setVisibility(View.VISIBLE);send.setVisibility(View.VISIBLE);code.setVisibility(View.VISIBLE);password.setVisibility(View.GONE);
                         email.setEnabled(false);code.setEnabled(false);start.setEnabled(false);start.setText("Kodu doğrula ve bağlan");
                         status.setText("Yeni cihaz doğrulaması gerekiyor. Kod iste.");return;
                     }
-                    if(requestCode)status.setText("Kod gönderimi doğrulanamadı.");
-                    else status.setText("Bağlantı tamamlanamadı");
-                    show("Robot İz 0.3 • TR\n"+cloud.step+" · "+msg);
+                    status.setText(msg);
+                    if(code.getVisibility()==View.VISIBLE)reset.setVisibility(View.VISIBLE);
+                    summary="Robot İz 0.4 • TR\n"+cloud.step+" · "+detail(e);
+                    results.setVisibility(View.VISIBLE);refresh.setVisibility(View.GONE);
+                    report.setText(cloud.step+" · "+msg);copy.setEnabled(true);
                 });
             }
         });
     }
-    void show(String s){summary=s;report.setText(s);results.setVisibility(View.VISIBLE);}
+
     void choose(List<JSONObject> devices){
         form.setVisibility(View.GONE);email.setText("");status.setText("Bağlandı. T50S OMNI cihazını seç.");
+        headline.setText("DEEBOT T50S OMNI");
         initial=devices;
         JSONObject first=devices.get(0);
         boolean same=true;
@@ -133,74 +167,175 @@ public class Main extends Activity {
             .setItems(names,(dlg,i)->{device=devices.get(i);scan();}).setNegativeButton("Çık",(dlg,i)->finish()).show();
     }
     void finishScan(String message){
-        status.setText(message);copy.setEnabled(true);
-        button(results,"Tekrar ölç",()->{results.removeViewAt(results.getChildCount()-1);local.setText("");scan();});
+        status.setText(message);copy.setEnabled(true);refresh.setEnabled(true);
+        live.setEnabled(ready);report.setText(ready?"Sadece durum bilgilerini okur. Raporda ev planı, hesap bilgileri ve koordinatlar bulunmaz.":message);
     }
     void scan(){
-        show("Robot İz 0.3 • TR\nOturum ve cihaz listesi ✓");copy.setEnabled(false);
-        status.setText("Cihaz kayıtları ve bağlantı sınanıyor…");
+        stop("Takip durdu");
+        ready=false;liveReport="";summary="Robot İz 0.4 • TR";
+        board.setVisibility(View.GONE);settings.removeAllViews();settings.setVisibility(View.GONE);
+        results.setVisibility(View.VISIBLE);copy.setEnabled(false);refresh.setVisibility(View.VISIBLE);refresh.setEnabled(false);
+        status.setText("Robot aranıyor…");report.setText("Durum bilgileri yükleniyor…");
+        scroll.smoothScrollTo(0,0);track.reset();last=0;
         worker.execute(()->{
             Cloud.Match match;
             try{
-                List<JSONObject> devices=initial;
-                initial=null;
-                if(devices==null)devices=cloud.refresh();
-                match=cloud.resolve(devices,device);
+                List<JSONObject> devices=initial;initial=null;
+                match=cloud.resolve(devices==null?cloud.refresh():devices,device);
             }catch(Exception e){
-                String msg=error(e);
-                ui(()->{show(summary+"\nBağlantı · "+msg);finishScan("Bağlantı tamamlanamadı");});
-                return;
+                ui(()->{summary+="\nBağlantı · "+detail(e);finishScan(Cloud.friendly(e));});return;
             }
-            ui(()->show(summary+match.report.toString()));
+            ui(()->summary+=match.report.toString());
             if(match.device==null){
-                ui(()->finishScan("Pil yanıtı alınamadı • Raporu kopyala"));return;
+                ui(()->finishScan("Robota erişilemedi. ECOVACS HOME’da bağlantıyı kontrol et. Sonra durumu yenile."));return;
             }
             device=match.device;
-            boolean gotJob=false;int success=0;
-            for(Cloud.Read read:Cloud.Read.values()){
+            String profile=device.optString("class","");
+            String profileNote=profile.matches("[a-z0-9]{6}")?"\nModel sınıfı · "+profile:"";
+            String region=cloud.region.equals("EU")?"Avrupa":"Asya";
+            ui(()->{
+                headline.setText(Cloud.title(device).isEmpty()?"Robotum":Cloud.title(device));
+                board.setVisibility(View.VISIBLE);settings.setVisibility(View.VISIBLE);
+                label(settings,"SON OKUNAN AYARLAR",12,teal);
+                battery.setText("Pil  %"+match.battery.optInt("value")+"    ·    "+region);
+                summary+=profileNote+"\nPil · %"+match.battery.optInt("value");
+                job.setText("Görev okunuyor…");mode.setText("");local.setText("");stamp.setText("");
+                metric.setText("Takip yalnızca bu ekran açıkken çalışır. Robotu hareket ettirmez.");
+                mapTitle.setText("KONUM   /   Plan bekleniyor");live.setEnabled(false);
+            });
+            String mid="";
+            for(Cloud.Read read:new Cloud.Read[]{Cloud.Read.DOCK,Cloud.Read.JOB,Cloud.Read.MODE,Cloud.Read.POS,
+                    Cloud.Read.FAN,Cloud.Read.WATER,Cloud.Read.LOCK,Cloud.Read.MAP}){
                 if(Thread.currentThread().isInterrupted())return;
-                if(gotJob&&read==Cloud.Read.LEGACY)continue;
                 ui(()->status.setText(read.label+" okunuyor…"));
-                long t=System.nanoTime();
                 try{
-                    JSONObject d=read==Cloud.Read.POWER?match.battery:cloud.probe(device,read);
-                    String s=describe(read,d);
-                    if(read==Cloud.Read.JOB)gotJob=true;
-                    long ms=(System.nanoTime()-t)/1000000;
-                    success++;
-                    ui(()->show(summary+"\n"+read.label+" · "+s+(read==Cloud.Read.POWER?"":"  ("+ms+" ms)")));
+                    JSONObject data;
+                    try{data=cloud.probe(device,read);}
+                    catch(Exception e){
+                        if(read!=Cloud.Read.JOB)throw e;
+                        data=cloud.probe(device,Cloud.Read.LEGACY);
+                    }
+                    if(read==Cloud.Read.MAP)mid=Plan.current(data.getJSONArray("info"));
+                    if(read==Cloud.Read.POS){
+                        int[] pos=position(data);
+                        ui(()->setPosition(pos));
+                    }
+                    String value=describe(read,data);
+                    ui(()->{summary+="\n"+read.label+" · "+value;display(read,value);});
                 }catch(Exception e){
-                    String msg=error(e);
-                    ui(()->show(summary+"\n"+read.label+" · "+msg));
+                    ui(()->{summary+="\n"+read.label+" · "+detail(e);display(read,Cloud.friendly(e));});
                 }
             }
-            int count=success;
-            ui(()->finishScan("Test bitti • "+count+"/5 yanıt okundu"));
+            ui(()->status.setText("Kat planı okunuyor…"));
+            Plan plan=Plan.read(cloud,device,mid);
+            ui(()->{
+                track.setPlan(plan);summary+="\n"+plan.note;
+                mapTitle.setText(plan.hasMap()?plan.note:"Konum izi · Kat planı okunamadı");
+                ready=true;finishScan("Bağlı   ·   "+region+"   ·   Salt okunur");
+            });
         });
     }
-    String describe(Cloud.Read read,JSONObject data)throws Exception{
-        switch(read){
-            case POWER:
-                int n=data.getInt("value");if(n<0||n>100)throw new JSONException("value");return "%"+n;
-            case DOCK:
-                int state=data.getInt("isCharging");return state==1?"Şarj oluyor":state==0?"Şarj olmuyor":"Bilinmiyor";
-            case MAP:return data.getJSONArray("info").length()+" kayıt";
-            case POS:
-                JSONArray arr=data.optJSONArray("deebotPos");
-                JSONObject p=arr==null?data.getJSONObject("deebotPos"):arr.getJSONObject(0);
-                if(p.optInt("invalid",0)!=0)throw new Cloud.Failure("Geçersiz konum");
-                String coords="Yalnızca telefonda • X "+p.getInt("x")+"   Y "+p.getInt("y")+(p.has("a")?"   A "+p.getInt("a"):"");
-                ui(()->local.setText(coords));
-                return p.has("a")?"Konum ve yön var":"Konum var";
-            default:
-                switch(data.getString("state")){
-                    case "idle":return "Boşta";
-                    case "clean":case "cleaning":return "Temizliyor";
-                    case "pause":case "paused":return "Duraklatıldı";
-                    case "goCharging":case "returning":return "Dönüyor";
-                    default:return "Durum yanıtı var";
-                }
+    void display(Cloud.Read r,String value){
+        switch(r){
+            case DOCK:battery.append("   ·   "+value);break;
+            case JOB:job.setText(value);break;
+            case MODE:mode.setText("Mod   ·   "+value);break;
+            case POS:if(last==0)local.setText(value);break;
+            default:label(settings,r.label+"   ·   "+value,15,ink);
         }
     }
-    protected void onDestroy(){worker.shutdownNow();super.onDestroy();}
+    static String describe(Cloud.Read read,JSONObject data)throws Exception{
+        switch(read){
+            case DOCK:return data.getInt("isCharging")==1?"Şarj oluyor":"Şarj olmuyor";
+            case MAP:
+                JSONArray a=data.getJSONArray("info");int n=0;
+                for(int i=0;i<a.length();i++){
+                    JSONObject m=a.optJSONObject(i);
+                    if(m!=null&&m.optInt("built",0)==1&&!"0".equals(m.optString("mid","0")))n++;
+                }
+                return n+" oluşturulmuş / "+a.length()+" kayıt";
+            case POS:return position(data)[2]==Integer.MIN_VALUE?"Konum var":"Konum ve yön var";
+            case JOB:
+                JSONObject clean=data.optJSONObject("cleanState");
+                String s=clean==null?"":clean.optString("motionState");
+                if("pause".equals(s))return "Duraklatıldı";
+                if("goCharging".equals(s))return "İstasyona dönüyor";
+                switch(data.getString("state")){
+                    case "idle":return "Boşta";
+                    case "washing":return "Yıkama";
+                    case "clean":case "cleaning":return "Temizliyor";
+                    case "pause":case "paused":return "Duraklatıldı";
+                    case "returning":case "goCharging":return "İstasyona dönüyor";
+                    default:return "Görev tanınmadı";
+                }
+            default:return Cloud.setting(read,data);
+        }
+    }
+    static int[] position(JSONObject data)throws Exception{
+        JSONArray arr=data.optJSONArray("deebotPos");
+        JSONObject p=arr==null?data.optJSONObject("deebotPos"):arr.optJSONObject(0);
+        if(p==null||p.optInt("invalid",0)!=0)throw new Cloud.Failure("Konum belirlenemedi. Robotun yerini bulmasını bekle ve yenile.");
+        return new int[]{p.getInt("x"),p.getInt("y"),p.optInt("a",Integer.MIN_VALUE)};
+    }
+    void setPosition(int[] pos){
+        boolean direction=pos[2]!=Integer.MIN_VALUE;
+        track.position(pos[0],pos[1],direction?pos[2]:Float.NaN);
+        last=android.os.SystemClock.elapsedRealtime();
+        local.setText("X  "+pos[0]+"     Y  "+pos[1]+(direction?"     Yön  "+pos[2]+"°":"     Yön yok"));
+        lastStamp=android.text.format.DateFormat.format("HH:mm:ss",System.currentTimeMillis()).toString();
+        stamp.setText("Son ölçüm   "+lastStamp);
+        if(!running){track.fresh=false;return;}
+        String next=Arrays.toString(pos);
+        if(samples>0&&!previous.equals(next))changes++;
+        previous=next;samples++;
+        long gap=samples<2?0:(last-began)/(samples-1);
+        if(samples==1)began=last;
+        metric.setText(samples+" ölçüm  ·  "+changes+" değişim  ·  "+delaySum/samples+" ms ortalama yanıt");
+        liveReport="\nTakip · "+samples+" ölçüm · "+changes+" konum/yön değişimi · "+gap+" ms aralık · "+delaySum/samples+" ms yanıt";
+    }
+    void beginLive(){
+        running=true;int token=++generation;
+        samples=changes=failures=0;delaySum=0;previous="";liveReport="";
+        live.setText("Takibi durdur");refresh.setEnabled(false);status.setText("Canlı konum  ·  Diğer bilgiler son ölçüme ait");
+        metric.setText("Konum bekleniyor…");poll(token);
+    }
+    void poll(int token){
+        if(!visible||!running||token!=generation)return;
+        worker.execute(()->{
+            long t=android.os.SystemClock.elapsedRealtime();
+            try{
+                int[] point=position(cloud.probe(device,Cloud.Read.POS));
+                long ms=android.os.SystemClock.elapsedRealtime()-t;
+                ui(()->{
+                    if(token!=generation||!running)return;
+                    failures=0;delaySum+=ms;setPosition(point);
+                    timer.postDelayed(()->poll(token),Math.max(500,2000-ms));
+                    long sampleTime=last;
+                    timer.postDelayed(()->{
+                        if(running&&token==generation&&sampleTime==last){
+                            track.fresh=false;track.invalidate();metric.setText("Veri gecikti. Son konum gösteriliyor.");
+                        }
+                    },5000);
+                });
+            }catch(Exception e){
+                ui(()->{
+                    if(token!=generation||!running)return;
+                    track.fresh=false;track.invalidate();metric.setText(Cloud.friendly(e));
+                    liveReport+="\nTakip · "+detail(e);
+                    if(++failures>=2||e instanceof Cloud.Failure)stop("Takip durdu");
+                    else timer.postDelayed(()->poll(token),4000);
+                });
+            }
+        });
+    }
+    void stop(String message){
+        generation++;running=false;timer.removeCallbacksAndMessages(null);
+        track.fresh=false;track.invalidate();live.setText("Canlı takibi başlat");
+        refresh.setEnabled(true);
+        if(ready)status.setText("Takip kapalı  ·  Son ölçüm");
+        if(last!=0)stamp.setText(message+" · "+lastStamp);
+    }
+    protected void onStart(){super.onStart();visible=true;}
+    protected void onStop(){visible=false;if(running)stop("Takip durdu");super.onStop();}
+    protected void onDestroy(){timer.removeCallbacksAndMessages(null);worker.shutdownNow();super.onDestroy();}
 }

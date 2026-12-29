@@ -31,6 +31,16 @@ jobs:
           curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$RUNNER_TEMP/json.jar"
           javac -encoding UTF-8 -cp "$RUNNER_TEMP/json.jar:$SDK/platforms/android-34/android.jar" -d "$RUNNER_TEMP/classes" Cloud.java Envelope.java tests/Check.java
           java -ea -cp "$RUNNER_TEMP/classes:$RUNNER_TEMP/json.jar" org.robot.iz.Check
+      - name: Harita okuma testleri
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/org/tukaani/xz/1.10/xz-1.10.jar -o "$RUNNER_TEMP/xz.jar"
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/com/github/luben/zstd-jni/1.5.6-9/zstd-jni-1.5.6-9.jar -o "$RUNNER_TEMP/zstd.jar"
+          echo "95c63c1a55b22dd6453890a419cc1a640f790bbf7d8ae82db1e30aefefb08888  $RUNNER_TEMP/xz.jar" | sha256sum -c -
+          echo "e122143e2abb041b6384e43c9a79980fe3d2ff3d9610ea20b29231ea518772b2  $RUNNER_TEMP/zstd.jar" | sha256sum -c -
+          cpmap="$RUNNER_TEMP/classes:$RUNNER_TEMP/json.jar:$RUNNER_TEMP/xz.jar:$RUNNER_TEMP/zstd.jar"
+          javac -encoding UTF-8 -cp "$cpmap:$SDK/platforms/android-34/android.jar" -d "$RUNNER_TEMP/classes" Plan.java tests/PlanCheck.java
+          java -ea -cp "$cpmap" org.robot.iz.PlanCheck
       - name: APK oluştur ve imzasını doğrula
         run: |
           export ECJ="$RUNNER_TEMP/ecj.jar"
@@ -48,3 +58,4 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 30
+

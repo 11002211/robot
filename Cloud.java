@@ -127,7 +127,7 @@ class Cloud {
         verification=required(reply,"verifyId");
     }
     private String accountUid, accountToken;
-    String region="AS";
+    String region="EU";
     private void switchPortal(String target)throws Exception{
         if(!target.equals("EU")&&!target.equals("AS"))throw new Failure("Bölge bilinmiyor");
         region=target;auth=null;
@@ -161,7 +161,7 @@ class Cloud {
         }
         ticket=verification=pendingMail=null;
         step="Oturum";accountUid=info.getString("uid");accountToken=info.getString("accessToken");
-        switchPortal("AS");
+        switchPortal("EU");
     }
     private void openPortal()throws Exception{
         uid=accountUid;
@@ -173,7 +173,7 @@ class Cloud {
         auth=obj("with","users","userid",uid,"realm","ecouser.net","resource",id,"token",r.getString("token"));
     }
     List<JSONObject> refresh()throws Exception{
-        if(auth==null)switchPortal("AS");
+        if(auth==null)switchPortal("EU");
         return list();
     }
     List<JSONObject> list()throws Exception{
@@ -274,17 +274,68 @@ class Cloud {
         }
         return m;
     }
+    static String friendly(Exception e){
+        if(e instanceof java.net.SocketTimeoutException)return "Yanıt gecikti. Bağlantını kontrol edip tekrar dene.";
+        if(e instanceof javax.net.ssl.SSLException)return "Güvenli bağlantı kurulamadı. Telefonun tarih ve saatini kontrol et.";
+        if(e instanceof IOException)return "Bağlantı kesildi. İnterneti kontrol edip tekrar dene.";
+        if(e instanceof GeneralSecurityException)return "Güvenli giriş hazırlanamadı. Uygulamayı yeniden aç.";
+        if(!(e instanceof Failure))return "Yanıt okunamadı. Tekrar dene. Sürerse teknik raporu paylaş.";
+        String msg=e.getMessage();
+        switch(msg){
+            case "ECOVACS 1005":case "ECOVACS 1010":
+                return "E-posta veya şifre kabul edilmedi. Yazımı kontrol et. Gerekirse ECOVACS HOME’dan şifreni yenile.";
+            case "ECOVACS 1012":return "Doğrulama kodu geçersiz. Son gelen kodu gir veya yeni kod iste.";
+            case "ECOVACS 1013":return "Ek doğrulama gerekiyor. ECOVACS HOME’da hesabını kontrol et ve yeniden giriş yap.";
+            case "ECOVACS 0003":return "ECOVACS bu isteği kabul etmedi. Bilgilerini kontrol et ve yeniden giriş yap.";
+            case "Servis 4200":return "Robota ulaşılamıyor. ECOVACS HOME’da çevrimiçi olduğunu kontrol et ve yenile.";
+            case "HTTP 401":case "HTTP 403":return "Erişim reddedildi. Hesabını kontrol edip yeniden giriş yap.";
+            case "HTTP 429":return "Çok sık istek gönderildi. Bir süre bekleyip tekrar dene.";
+            case "Giriş kabul edilmedi":return "Giriş reddedildi. E-posta ve şifreni ECOVACS HOME’da kontrol et.";
+            case "Uygun cihaz bulunamadı":return "Bu hesapta robot bulunamadı. Türkiye bölgesindeki ana hesabınla giriş yap.";
+            default:
+                if(msg.startsWith("HTTP ")||msg.startsWith("ECOVACS "))return "ECOVACS isteği tamamlayamadı. Biraz bekle ve tekrar dene.";
+                if(msg.startsWith("Servis ")||msg.startsWith("Robot "))return "Robot yanıt vermedi. Yenile. Bu özellik desteklenmiyor olabilir.";
+                return msg;
+        }
+    }
+    static String setting(Read read,JSONObject data)throws Exception{
+        switch(read){
+            case MODE:
+                int mode=data.getInt("mode");
+                String[] modes={"Süpürme ve silme","Yalnız süpürme","Yalnız silme","Süpürüp silme"};
+                return mode>=0&&mode<modes.length?modes[mode]:"Tanımlanmamış mod";
+            case FAN:
+                switch(data.getInt("speed")){
+                    case 1000:return "Sessiz";case 0:return "Standart";case 1:return "Güçlü";case 2:return "Maksimum";default:return "Özel seviye";
+                }
+            case WATER:
+                if(data.has("customAmount"))return "Özel · "+data.getInt("customAmount");
+                int level=data.getInt("amount");
+                return level>=1&&level<=4?new String[]{"Düşük","Orta","Yüksek","Çok yüksek"}[level-1]:"Özel seviye";
+            case LOCK:
+                int on=data.getInt("on");return on==1?"Açık":on==0?"Kapalı":"Bilinmiyor";
+            default:throw new Failure("Ayar tanınmadı");
+        }
+    }
     enum Read {
         POWER("Pil","getBattery"), DOCK("Şarj","getChargeState"), JOB("Görev","getCleanInfo_V2"),
-        LEGACY("Görev","getCleanInfo"), MAP("Haritalar","getCachedMapInfo"), POS("Konum","getPos");
+        LEGACY("Görev","getCleanInfo"), MAP("Haritalar","getCachedMapInfo"), POS("Konum","getPos"),
+        MODE("Temizlik modu","getWorkMode"), FAN("Emiş","getSpeed"), WATER("Su akışı","getWaterInfo"),
+        LOCK("Çocuk kilidi","getChildLock"), PLAN("Kat planı","getMapInfo_V2"),
+        MAJOR("Harita dizini","getMajorMap"), TILE("Harita parçası","getMinorMap");
         final String label,cmd;
         Read(String l,String c){label=l;cmd=c;}
     }
     JSONObject probe(JSONObject d,Read read)throws Exception{
+        return probe(d,read,"",0);
+    }
+    JSONObject probe(JSONObject d,Read read,String mid,int index)throws Exception{
         String model=d.getString("class"),did=d.getString("did");
         String q=query(fields("mid",model,"did",did,"td","q","u",uid,"cv","1.67.3","t","a","av","1.3.1"));
         JSONObject payload=obj("header",obj("pri","1","ts",System.currentTimeMillis()/1000.0,"tzm",480,"ver","0.0.50"));
         if(read==Read.POS)payload.put("body",obj("data",new JSONArray().put("chargePos").put("deebotPos")));
+        if(read==Read.PLAN)payload.put("body",obj("data",obj("mid",mid,"type","0")));
+        if(read==Read.TILE)payload.put("body",obj("data",obj("mid",mid,"type","ol","pieceIndex",index)));
         JSONObject r=portal("iot/devmanager.do"+q,obj("cmdName",read.cmd,"payload",payload,"payloadType","j","td","q",
             "toId",did,"toType",model,"toRes",d.getString("resource")));
         if(!"ok".equals(r.optString("ret")))throw new Failure("Servis "+number(r.optString("errno")));
