@@ -33,6 +33,9 @@ jobs:
           java -ea -cp "$RUNNER_TEMP/classes:$RUNNER_TEMP/json.jar" org.robot.iz.Check
       - name: APK oluştur ve imzasını doğrula
         run: |
+          export ECJ="$RUNNER_TEMP/ecj.jar"
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/org/eclipse/jdt/ecj/3.38.0/ecj-3.38.0.jar -o "$ECJ"
+          echo "97c566b120009c203a2fc8b291f4a9adbc171cf1ccb70f06f6b4e1828c00ce8e  $ECJ" | sha256sum -c -
           export KEYSTORE="$RUNNER_TEMP/test.p12"
           export KS_PASS="$(openssl rand -hex 24)"
           trap 'rm -f "$KEYSTORE"' EXIT
