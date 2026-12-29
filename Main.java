@@ -67,11 +67,11 @@ public class Main extends Activity {
         if(id==null){id=UUID.randomUUID().toString().replace("-","");prefs.edit().putString("installation",id).apply();}
         cloud=new Cloud(id);
         scroll=new ScrollView(this);scroll.setBackgroundColor(0xffedf3f5);
-        page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setPadding(dp(16),dp(20),dp(16),dp(28));
+        page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setPadding(dp(12),dp(0),dp(12),dp(28));
         scroll.addView(page);setContentView(scroll);
-        LinearLayout hero=box(page,ink);
-        label(hero,"ROBOT İZ    /    0.5     •     TÜRKİYE",12,0xff84e3d8);
-        headline=label(hero,"Robotuna bağlan",24,-1);
+        hero=box(page,ink);
+        label(hero,"ROBOT İZ    /    0.6     •     TÜRKİYE",12,0xff84e3d8);
+        headline=label(hero,"Robotuna bağlan",21,-1);
         status=label(hero,"Canlı konum ve durum takibi",14,0xffd9e6f1);
         form=box(page,-1);
         label(form,"ECOVACS hesabı",20,ink);
@@ -84,18 +84,7 @@ public class Main extends Activity {
         reset=button(form,"Girişe dön",this::resetForm);reset.setVisibility(View.GONE);
         reset.setBackgroundTintList(android.content.res.ColorStateList.valueOf(ink));
         label(form,"Bağımsız uygulama. Bilgilerin doğrudan ECOVACS’a iletilir. Şifren ve oturum anahtarların diske kaydedilmez.",13,0xff516677);
-        board=box(page,-1);board.setVisibility(View.GONE);
-        battery=label(board,"",16,teal);
-        job=label(board,"",20,ink);
-        mode=label(board,"",15,ink);
-        mapTitle=label(board,"KONUM",12,teal);
-        track=new Track(this);board.addView(track,-1,dp(220));
-        local=label(board,"",14,ink);
-        stamp=label(board,"",13,teal);
-        live=button(board,"Canlı takibi başlat",()->{if(running)stop("Takip durdu");else beginLive();});
-        metric=label(board,"",13,ink);
-        settings=box(page,-1);settings.setVisibility(View.GONE);
-        results=box(page,-1);results.setVisibility(View.GONE);
+        controls();
         stopTest=button(results,"Dur komutunu sına",this::requestStopTest);
         stopTest.setVisibility(View.GONE);
         response=label(results,"",14,ink);
@@ -103,7 +92,152 @@ public class Main extends Activity {
         refresh=button(results,"Durumu yenile",this::scan);
         copy=button(results,"Güvenli raporu kopyala",this::copyReport);
         copy.setBackgroundTintList(android.content.res.ColorStateList.valueOf(ink));
-        button(page,"Çıkış yap",this::finishAndRemoveTask);
+        Button exit=button(page,"Çıkış yap",()->new AlertDialog.Builder(this).setTitle("Uygulamadan çıkılsın mı?").setMessage("Robotun görevi devam edebilir.").setPositiveButton("Çık",(d,i)->finishAndRemoveTask()).setNegativeButton("Vazgeç",null).show());
+        exit.setBackgroundTintList(android.content.res.ColorStateList.valueOf(ink));
+    }
+    LinearLayout tools,drive,hero,nav;
+    Button go,area,chooseMode,home,pause,end,tabMap,tabInfo;
+    TextView target,notice;
+    int currentMode=-1, step=100;
+    String activeId="",commandLog="";
+    boolean sending,details;
+    LinearLayout row(LinearLayout parent){
+        LinearLayout l=new LinearLayout(this);
+        l.setOrientation(LinearLayout.HORIZONTAL);l.setGravity(Gravity.CENTER);
+        parent.addView(l,-1,-2);return l;
+    }
+    Button chip(LinearLayout parent,String text,int color,Runnable action){
+        Button b=new Button(this);b.setText(text);b.setAllCaps(false);
+        b.setMinWidth(0);b.setMinimumWidth(0);b.setTextSize(14);b.setPadding(dp(3),0,dp(3),0);
+        b.setTextColor(color==pale?ink:-1);b.setElevation(0);b.setStateListAnimator(null);
+        tint(b,color);b.setOnClickListener(v->action.run());
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(48),1);
+        lp.setMargins(dp(2),dp(3),dp(2),dp(3));parent.addView(b,lp);return b;
+    }
+    final int pale=0xffe5eef4;
+    void tint(Button b,int color){
+        GradientDrawable bg=new GradientDrawable();bg.setCornerRadius(dp(12));bg.setColor(color);
+        b.setBackground(bg);b.setTextColor(color==pale?ink:-1);
+    }
+    void showDetails(boolean value){
+        details=value;
+        board.setVisibility(value?View.GONE:View.VISIBLE);
+        tools.setVisibility(value?View.VISIBLE:View.GONE);
+        settings.setVisibility(value?View.VISIBLE:View.GONE);
+        results.setVisibility(value?View.VISIBLE:View.GONE);
+        tint(tabMap,value?pale:ink);tint(tabInfo,value?ink:pale);
+        scroll.smoothScrollTo(0,0);
+    }
+    void controls(){
+        nav=row(page);nav.setVisibility(View.GONE);
+        tabMap=chip(nav,"Harita ve kontrol",ink,()->showDetails(false));
+        tabInfo=chip(nav,"Ayarlar ve rapor",pale,()->showDetails(true));
+        board=box(page,-1);board.setPadding(dp(10),dp(8),dp(10),dp(12));board.setVisibility(View.GONE);
+        job=label(board,"",20,ink);
+        battery=label(board,"",13,teal);
+        mode=label(board,"",14,ink);
+        track=new Track(this);board.addView(track,-1,dp(226));track.changed=this::targetChanged;
+        track.setContentDescription("Kat planı. Hedef seçmek için dokun, yakınlaştırmak için iki parmağını aç.");
+        LinearLayout zoom=row(board);
+        chip(zoom,"−",pale,()->track.zoomAt(track.zoom/1.6f,track.getWidth()/2f,track.getHeight()/2f));
+        chip(zoom,"Sığdır",pale,()->track.zoomAt(1,0,0));
+        chip(zoom,"+",pale,()->track.zoomAt(track.zoom*1.6f,track.getWidth()/2f,track.getHeight()/2f));
+        chip(zoom,"Seçimi sil",pale,()->{track.selected=false;track.invalidate();targetChanged();});
+        live=chip(row(board),"Canlı takibi başlat",teal,()->{if(running)stop("Takip durdu");else beginLive();});
+        notice=label(board,"",14,teal);notice.setVisibility(View.GONE);
+        LinearLayout actions=row(board);
+        pause=chip(actions,"Duraklat",ink,()->{
+            if("Duraklatıldı".equals(job.getText().toString()))confirm(Cloud.Action.RESUME,-1);
+            else issue(Cloud.Action.PAUSE,-1);
+        });
+        end=chip(actions,"Bitir",0xffa6363e,()->confirm(Cloud.Action.END,-1));
+        home=chip(actions,"İstasyon",ink,()->confirm(Cloud.Action.HOME,-1));
+        drive=new LinearLayout(this);drive.setOrientation(LinearLayout.VERTICAL);board.addView(drive,-1,-2);
+        target=label(drive,"Haritada bir hedef seç",14,ink);
+        LinearLayout sendRow=row(drive);
+        go=chip(sendRow,"Hedefe git",teal,()->confirm(Cloud.Action.GO,-1));
+        area=chip(sendRow,"Alanı temizle",teal,()->confirm(Cloud.Action.AREA,currentMode));
+        LinearLayout sizes=row(drive);
+        chip(sizes,"Alan boyutu",pale,()->new AlertDialog.Builder(this).setTitle("Kare alanın kenarı")
+            .setItems(new String[]{"1 metre","1,5 metre","2 metre"},(d,i)->{track.size=1000+500*i;track.invalidate();targetChanged();}).show());
+        chooseMode=chip(sizes,"Mod seç",pale,()->new AlertDialog.Builder(this).setTitle("Robotun temizlik modu")
+            .setItems(modes,(d,i)->confirm(Cloud.Action.MODE,i)).show());
+        LinearLayout pad=row(drive);
+        chip(pad,"←",ink,()->track.shift(-step,0));chip(pad,"↑",ink,()->track.shift(0,step));
+        chip(pad,"↓",ink,()->track.shift(0,-step));chip(pad,"→",ink,()->track.shift(step,0));
+        Button amount=chip(pad,"10 cm",pale,()->{});
+        amount.setOnClickListener(v->{step=step==100?250:step==250?50:100;amount.setText(step/10+" cm");});
+        label(drive,"Oklar hedefi kaydırır. Turuncu kare alan temizliği içindir. Mesafeler yaklaşık.",13,0xff496275);
+
+        stamp=label(board,"",13,teal);
+        settings=box(page,-1);settings.setVisibility(View.GONE);
+        tools=box(page,-1);tools.setVisibility(View.GONE);
+        mapTitle=label(tools,"",13,teal);
+        local=label(tools,"",14,ink);
+        metric=label(tools,"",13,ink);
+        results=box(page,-1);results.setVisibility(View.GONE);
+    }
+    final String[] modes={"Süpürme ve silme","Yalnız süpürme","Yalnız silme"};
+    void enable(Button b,boolean ok){b.setEnabled(ok);b.setAlpha(ok?1:.42f);}
+    void targetChanged(){
+        boolean ok=ready&&!sending&&!checking;
+        boolean picked=track.selectable&&track.selected;
+        enable(area,ok&&picked&&currentMode>=0);enable(go,ok&&picked);enable(chooseMode,ok);
+        enable(home,ok);enable(end,ok);enable(pause,ok);
+        target.setText(!track.selectable?"Aktif harita doğrulanamadı":picked?
+            "Hedef seçildi   •   "+track.size/10+" × "+track.size/10+" cm":"Hedef için plana dokun veya okları kullan");
+    }
+    void notifyResult(String s,boolean bad){
+        notice.setVisibility(View.VISIBLE);notice.setTextColor(bad?0xff9e2830:teal);notice.setText(s);
+    }
+    void confirm(Cloud.Action act,int value){
+        if(!ready||sending||checking)return;
+        int x=track.tx,y=track.ty,size=track.size;
+        String text;
+        switch(act){
+            case GO:text="Turuncu merkeze gitme isteği gönderilecek. Rota robota ait. Bu modelde temizlemeden gidiş doğrulanmadı. Yakında kal.";break;
+            case AREA:text="İşaretli "+track.size/10+" cm kenarlı kare, mevcut modla bir kez temizlensin mi?\n"+mode.getText()+"\nAlanı ve zemini kontrol et.";break;
+            case MODE:text=modes[value]+" seçilsin mi? Bu seçim robotun ayarını değiştirir.";break;
+            case HOME:text="Robot istasyona dönsün mü? Geçerli görev kesilebilir.";break;
+            case RESUME:text="Duraklatılmış görev devam etsin mi?";break;
+            default:text="Geçerli görev sonlandırılsın mı?";
+        }
+        new AlertDialog.Builder(this).setTitle(act.title).setMessage(text).setNegativeButton("Vazgeç",null)
+            .setPositiveButton("Onayla",(d,i)->{
+                if((act==Cloud.Action.AREA||act==Cloud.Action.GO)&&(x!=track.tx||y!=track.ty||size!=track.size)){
+                    notifyResult("Hedef değişti. Tekrar seç.",true);return;
+                }
+                issue(act,value);
+            }).show();
+    }
+    void issue(Cloud.Action act,int value){
+        if(!ready||!visible||checking||sending)return;
+        if((act==Cloud.Action.GO||act==Cloud.Action.AREA)&&(!track.selectable||!track.selected))return;
+        final int x=track.tx,y=track.ty,size=track.size;
+        final String mid=activeId;
+        boolean resume=running;
+        if(running)stop("Takip durdu");
+        int token=++generation;
+        sending=true;track.setEnabled(false);targetChanged();refresh.setEnabled(false);live.setEnabled(false);stopTest.setEnabled(false);
+        notifyResult(act.title+" • Kontrol ediliyor…",false);
+        final long started=android.os.SystemClock.elapsedRealtime();
+        worker.execute(()->{
+            try{
+                cloud.command(device,act,x,y,size,value,mid,()->generation==token&&visible&&android.os.SystemClock.elapsedRealtime()-started<8000);
+                ui(()->afterCommand(act,resume,null));
+            }catch(Exception ex){ui(()->afterCommand(act,resume,ex));}
+        });
+    }
+    void afterCommand(Cloud.Action act,boolean resume,Exception error){
+        sending=false;track.setEnabled(true);refresh.setEnabled(true);live.setEnabled(true);stopTest.setEnabled(!tested);
+        commandLog+="\n"+act.title+" · "+(error==null?"Olumlu yanıt":detail(error));
+        if(commandLog.length()>1200)commandLog=commandLog.substring(commandLog.indexOf('\n',200));
+        if(error==null){
+            notifyResult(act.title+" • İstek kabul edildi. Robotun durumunu kontrol et.",false);
+            if(act==Cloud.Action.MODE){currentMode=-1;mode.setText("Mod doğrulanıyor…");}
+        }else notifyResult(act.title+" • "+Cloud.friendly(error)+" Yeniden göndermeden önce robotu kontrol et.",true);
+        targetChanged();
+        if(visible&&(resume||error==null))beginLive();
     }
     void resetForm(){
         hasCode=false;code.setText("");password.setText("");
@@ -113,9 +247,9 @@ public class Main extends Activity {
     }
     void copyReport(){
         StringBuilder now=new StringBuilder();
-        if(!latest.isEmpty())now.append("\nSon takip verileri");
-        for(Map.Entry<Cloud.Read,String> item:latest.entrySet())now.append("\n").append(item.getKey().label).append(" · ").append(item.getValue());
-        ((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Robot İz",summary+liveReport+now+stopReport));
+        if(!latest.isEmpty())now.append("\nSon takip • ").append(job.getText());
+        for(Map.Entry<Cloud.Read,String> item:latest.entrySet())if(item.getKey()!=Cloud.Read.JOB&&item.getKey()!=Cloud.Read.WORK)now.append("\n").append(item.getKey().label).append(" · ").append(item.getValue());
+        ((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Robot İz",summary+liveReport+now+stopReport+commandLog));
         Toast.makeText(this,"Rapor kopyalandı",Toast.LENGTH_SHORT).show();
     }
     void ui(Runnable r){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())r.run();});}
@@ -155,7 +289,7 @@ public class Main extends Activity {
                     }
                     status.setText(msg);
                     if(code.getVisibility()==View.VISIBLE)reset.setVisibility(View.VISIBLE);
-                    summary="Robot İz 0.5 • TR\n"+cloud.step+" · "+detail(e);
+                    summary="Robot İz 0.6 • TR\n"+cloud.step+" · "+detail(e);
                     results.setVisibility(View.VISIBLE);refresh.setVisibility(View.GONE);
                     report.setText(cloud.step+" · "+msg);copy.setEnabled(true);
                 });
@@ -185,12 +319,15 @@ public class Main extends Activity {
         stopTest.setVisibility(canTest?View.VISIBLE:View.GONE);
         stopTest.setEnabled(canTest&&!tested);
         if(canTest&&!tested)response.setText("İsteğe bağlı • Test için robot istasyonda ve boşta olmalı.");
+        if(ready){nav.setVisibility(View.VISIBLE);showDetails(false);targetChanged();}
         live.setEnabled(ready);report.setText(ready?"Raporda ev planı, hesap bilgileri ve koordinatlar bulunmaz.":message);
     }
     void scan(){
         stop("Takip durdu");
+        nav.setVisibility(View.GONE);tools.setVisibility(View.GONE);drive.setVisibility(View.GONE);
+        notice.setVisibility(View.GONE);activeId="";currentMode=-1;
         latest.clear();task=work=dock="";stopTest.setVisibility(View.GONE);
-        ready=false;liveReport="";summary="Robot İz 0.5 • TR";
+        ready=false;liveReport="";summary="Robot İz 0.6 • TR";
         board.setVisibility(View.GONE);settings.removeAllViews();settings.setVisibility(View.GONE);
         results.setVisibility(View.VISIBLE);copy.setEnabled(false);refresh.setVisibility(View.VISIBLE);refresh.setEnabled(false);
         status.setText("Robot aranıyor…");report.setText("Durum bilgileri yükleniyor…");
@@ -213,7 +350,9 @@ public class Main extends Activity {
             String region=cloud.region.equals("EU")?"Avrupa":"Asya";
             ui(()->{
                 headline.setText(Cloud.title(device).isEmpty()?"Robotum":Cloud.title(device));
-                board.setVisibility(View.VISIBLE);settings.setVisibility(View.VISIBLE);
+                hero.setPadding(dp(14),dp(6),dp(14),dp(6));
+                board.setVisibility(View.VISIBLE);settings.setVisibility(View.GONE);
+                targetChanged();
                 label(settings,"SON OKUNAN AYARLAR",12,teal);
                 power="%"+match.battery.optInt("value");regionLabel=region;renderBattery();
                 summary+=profileNote+"\nPil · %"+match.battery.optInt("value");
@@ -222,7 +361,7 @@ public class Main extends Activity {
                 mapTitle.setText("KONUM   /   Plan bekleniyor");live.setEnabled(false);
             });
             String mid="";
-            for(Cloud.Read read:new Cloud.Read[]{Cloud.Read.DOCK,Cloud.Read.JOB,Cloud.Read.MODE,Cloud.Read.POS,
+            for(Cloud.Read read:new Cloud.Read[]{Cloud.Read.DOCK,Cloud.Read.JOB,Cloud.Read.WORK,Cloud.Read.MODE,Cloud.Read.POS,
                     Cloud.Read.FAN,Cloud.Read.WATER,Cloud.Read.LOCK,Cloud.Read.MAP}){
                 if(Thread.currentThread().isInterrupted())return;
                 ui(()->status.setText(read.label+" okunuyor…"));
@@ -233,7 +372,7 @@ public class Main extends Activity {
                         if(read!=Cloud.Read.JOB)throw e;
                         data=cloud.probe(device,Cloud.Read.LEGACY);
                     }
-                    if(read==Cloud.Read.MAP)mid=Plan.current(data.getJSONArray("info"));
+                    if(read==Cloud.Read.MAP)mid=Cloud.activeMap(data);
                     if(read==Cloud.Read.POS){
                         int[] pos=position(data);
                         ui(()->setPosition(pos));
@@ -241,12 +380,16 @@ public class Main extends Activity {
                     String value=describe(read,data);
                     ui(()->{summary+="\n"+read.label+" · "+value;display(read,value);});
                 }catch(Exception e){
-                    ui(()->{summary+="\n"+read.label+" · "+detail(e);display(read,Cloud.friendly(e));});
+                    ui(()->{summary+="\n"+read.label+" · "+detail(e);if(read!=Cloud.Read.WORK)display(read,Cloud.friendly(e));});
                 }
             }
             ui(()->status.setText("Kat planı okunuyor…"));
+            final String mapId=mid;
             Plan plan=Plan.read(cloud,device,mid);
             ui(()->{
+                activeId=mapId;
+                drive.setVisibility(View.VISIBLE);
+                track.selectable=plan.hasMap()&&!plan.note.startsWith("Kısmi")&&!mapId.isEmpty()&&"tdb2j3".equals(device.optString("class"));
                 track.setPlan(plan);summary+="\n"+plan.note;
                 mapTitle.setText(plan.hasMap()?plan.note:"Konum izi · Kat planı okunamadı");
                 ready=true;finishScan("Bağlı   ·   "+region+"   ·   Durum özeti");
@@ -258,7 +401,11 @@ public class Main extends Activity {
             case DOCK:dock=value;renderBattery();break;
             case POWER:power=value;renderBattery();break;
             case JOB:task=value;renderTask();break;
-            case MODE:mode.setText("Mod   ·   "+value);break;
+            case WORK:work=value;renderTask();break;
+            case MODE:
+                currentMode=Arrays.asList(modes).indexOf(value);
+                if(value.equals("Süpürüp silme"))currentMode=3;
+                mode.setText("Mod   ·   "+value);targetChanged();break;
             case POS:if(last==0)local.setText(value);break;
             default:label(settings,r.label+"   ·   "+value,15,ink);
         }
@@ -276,6 +423,7 @@ public class Main extends Activity {
             case POS:return position(data)[2]==Integer.MIN_VALUE?"Konum var":"Konum ve yön var";
             case POWER:return "%"+data.getInt("value");
             case JOB:return Cloud.task(data);
+            case WORK:return Cloud.work(data);
             default:return Cloud.setting(read,data);
         }
     }
@@ -305,20 +453,19 @@ public class Main extends Activity {
         battery.setText("Pil  "+power+"   ·   "+regionLabel+"   ·   "+dock);
     }
     void renderTask(){
-        String shown=task;
-        if(("Boşta".equals(task)||"Görev tanınmadı".equals(task))&&!work.isEmpty())shown=work;
-        job.setText(shown);
+        String shown=Cloud.combined(task,work);
+        job.setText(shown);pause.setText("Duraklatıldı".equals(shown)?"Devam et":"Duraklat");
     }
     void requestStopTest(){
-        if(!ready||running||checking||tested||!visible)return;
+        if(sending||!ready||running||checking||tested||!visible)return;
         new AlertDialog.Builder(this).setTitle("Dur komutunu sına")
             .setMessage("Yalnızca robot gözünün önünde, boşta ve istasyonda şarj oluyorsa devam et. Bir kez dur komutu gönderilecek. Yön ve temizlik komutu gönderilmez. Başarılı yanıt sürüş desteğini kanıtlamaz.")
             .setNegativeButton("Vazgeç",null)
             .setPositiveButton("Bir kez sına",(dialog,which)->testStop()).show();
     }
     void testStop(){
-        if(!ready||running||checking||tested||!visible)return;
-        checking=true;int token=++generation;
+        if(sending||!ready||running||checking||tested||!visible)return;
+        checking=true;targetChanged();int token=++generation;
         stopTest.setEnabled(false);refresh.setEnabled(false);live.setEnabled(false);
         response.setText("Boşta ve şarjda olduğu kontrol ediliyor…");
         worker.execute(()->{
@@ -333,12 +480,13 @@ public class Main extends Activity {
         });
     }
     void finishTest(boolean locked,String message,String result){
-        checking=false;tested=locked;
+        checking=false;tested=locked;targetChanged();
         stopReport="\nDur testi · "+result;
         response.setText(message);stopTest.setEnabled(!locked);
         live.setEnabled(true);refresh.setEnabled(true);
     }
     void beginLive(){
+        if(!ready||sending||checking||running||!visible)return;
         running=true;int token=++generation;
         samples=changes=failures=0;delaySum=0;previous="";liveReport="";
         live.setText("Takibi durdur");refresh.setEnabled(false);stopTest.setEnabled(false);
@@ -363,7 +511,7 @@ public class Main extends Activity {
                 if(read==Cloud.Read.WORK){work="";renderTask();}
                 else if(read==Cloud.Read.JOB){task="Görev güncellenemedi";renderTask();}
                 else if(read==Cloud.Read.DOCK){dock="Şarj bilinmiyor";renderBattery();}
-                else if(read==Cloud.Read.MODE)mode.setText("Mod güncellenemedi");
+                else if(read==Cloud.Read.MODE){currentMode=-1;mode.setText("Mod güncellenemedi");targetChanged();}
             });
         }
     }
@@ -388,10 +536,10 @@ public class Main extends Activity {
                 });
                 // Interleave at most one status request. Never queue a second position call.
                 switch(count%12){
-                    case 0:case 6:tick(token,Cloud.Read.JOB);break;
-                    case 1:case 7:tick(token,Cloud.Read.WORK);break;
+                    case 1:case 7:tick(token,Cloud.Read.JOB);break;
+                    case 0:case 6:tick(token,Cloud.Read.WORK);break;
                     case 3:case 9:tick(token,Cloud.Read.DOCK);break;
-                    case 4:tick(token,Cloud.Read.MODE);break;
+                    case 2:tick(token,Cloud.Read.MODE);break;
                     case 10:tick(token,Cloud.Read.POWER);break;
                 }
                 long elapsed=android.os.SystemClock.elapsedRealtime()-t;
@@ -417,6 +565,6 @@ public class Main extends Activity {
         if(last!=0)stamp.setText(message+" · "+lastStamp);
     }
     protected void onStart(){super.onStart();visible=true;}
-    protected void onStop(){visible=false;if(checking)generation++;if(running)stop("Takip durdu");super.onStop();}
+    protected void onStop(){visible=false;if(checking||sending)generation++;if(running)stop("Takip durdu");super.onStop();}
     protected void onDestroy(){timer.removeCallbacksAndMessages(null);worker.shutdownNow();super.onDestroy();}
 }

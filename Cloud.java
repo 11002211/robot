@@ -331,7 +331,7 @@ class Cloud {
     }
     JSONObject probe(JSONObject d,Read read,String mid,int index)throws Exception{
         Objects.requireNonNull(read);
-        return exchange(d,read,mid,index);
+        return exchange(d,read,mid,index,null,null);
     }
     static String task(JSONObject d){
         JSONObject clean=d.optJSONObject("cleanState");
@@ -371,31 +371,95 @@ class Cloud {
     static float turn(float a,float b){
         return (float)Math.IEEEremainder(b-a,360.0);
     }
+    enum Action {
+        GO("Hedefe git","clean_V2"), AREA("Alanı temizle","clean_V2"),
+        PAUSE("Duraklat","clean_V2"), RESUME("Devam et","clean_V2"),
+        END("Görevi bitir","clean_V2"), HOME("İstasyona dön","charge"),
+        MODE("Modu değiştir","setWorkMode"), HALT("Dur","move");
+        final String title,cmd;
+        Action(String title,String cmd){this.title=title;this.cmd=cmd;}
+    }
+    static String combined(String job,String work){
+        if(job.equals("Duraklatıldı")||job.equals("Robot uyarısı"))return job;
+        if(work.equals("İstasyona dönüyor")||(!work.isEmpty()&&!work.equals("Boşta")&&
+            (job.equals("Boşta")||job.equals("Görev tanınmadı"))))return work;
+        return job;
+    }
+    static JSONObject args(Action action,int x,int y,int size,int mode)throws Exception{
+        switch(action){
+            case HOME:return obj("act","go");
+            case MODE:
+                if(mode<0||mode>2)throw new Failure("Geçersiz temizlik modu.");
+                return obj("mode",mode);
+            case HALT:return obj("act","stop");
+            case GO:case AREA:
+                if(x < -20000||x>20000||y < -20000||y>20000)throw new Failure("Hedef harita dışında.");
+                boolean area=action==Action.AREA;
+                if(area&&size!=1000&&size!=1500&&size!=2000)throw new Failure("Alan boyutu geçersiz.");
+                int h=area?size/2:0;
+                if(Math.abs(x)+h>20000||Math.abs(y)+h>20000)throw new Failure("Alan sınır dışında.");
+                String coords=area?(x-h)+","+(y-h)+","+(x+h)+","+(y+h):x+","+y;
+                return obj("act","start","mode","","router","plan","content",
+                    obj("type",area?"customArea":"mapPoint","value",coords,"count",area?1:0,"total",0,"donotClean",0));
+            case PAUSE:return obj("act","pause","content",obj("type",""));
+            case END:return obj("act","stop","content",obj("type",""));
+            case RESUME:return obj("act","resume","content",obj());
+            default:throw new Failure("İşlem desteklenmiyor.");
+        }
+    }
+    static String activeMap(JSONObject data)throws Exception{
+        JSONArray maps=data.getJSONArray("info");
+        for(int i=0;i<maps.length();i++){
+            JSONObject m=maps.optJSONObject(i);
+            if(m!=null&&m.optInt("using",0)==1&&m.optInt("built",0)==1&&!m.isNull("mid")
+                    &&!"0".equals(m.optString("mid")))return m.optString("mid");
+        }
+        return "";
+    }
+    void command(JSONObject d,Action act,int x,int y,int size,int mode,String mid,
+                 java.util.function.BooleanSupplier active)throws Exception{
+        if(!"tdb2j3".equals(d.optString("class"))||act==Action.HALT)throw new Failure("Model desteklenmiyor.");
+        JSONObject data=args(act,x,y,size,mode);
+        if(act==Action.GO||act==Action.AREA||act==Action.MODE||act==Action.RESUME){
+            if(act==Action.GO||act==Action.AREA){
+                if(mid.isEmpty()||!mid.equals(activeMap(probe(d,Read.MAP))))throw new Failure("Harita değişti. Yenile ve hedefi tekrar seç.");
+                if(act==Action.AREA&&probe(d,Read.MODE).optInt("mode",-1)!=mode)
+                    throw new Failure("Temizlik modu değişti. Durumu yenile.");
+            }
+            String state=task(probe(d,Read.JOB));
+            String station=work(probe(d,Read.WORK));
+            if(act==Action.RESUME){
+                if(!state.equals("Duraklatıldı")&&!station.equals("Duraklatıldı"))throw new Failure("Duraklatılmış görev bulunamadı.");
+            }else if(!"Boşta".equals(state)||!"Boşta".equals(station))
+                throw new Failure("Robot boşta görünmüyor. Görevin bitmesini bekle veya durumu yenile.");
+        }
+        if(!active.getAsBoolean()||Thread.currentThread().isInterrupted())throw new Failure("İşlem iptal edildi.");
+        exchange(d,null,"",0,act,data);
+    }
     boolean checkStop(JSONObject d,java.util.function.BooleanSupplier active)throws Exception{
         if(!active.getAsBoolean()||!"tdb2j3".equals(d.optString("class")))return false;
         if(!"Boşta".equals(task(probe(d,Read.JOB))))return false;
         if(!active.getAsBoolean()||probe(d,Read.DOCK).optInt("isCharging",-1)!=1)return false;
         if(!active.getAsBoolean()||Thread.currentThread().isInterrupted())return false;
-        exchange(d,null,"",0);
+        exchange(d,null,"",0,Action.HALT,obj("act","stop"));
         return true;
     }
-    // No direction parameter is accepted. Only checkStop can issue the fixed stop request.
-    private JSONObject exchange(JSONObject d,Read read,String mid,int index)throws Exception{
+    private JSONObject exchange(JSONObject d,Read read,String mid,int index,Action action,JSONObject args)throws Exception{
         String model=d.getString("class"),did=d.getString("did");
         String q=query(fields("mid",model,"did",did,"td","q","u",uid,"cv","1.67.3","t","a","av","1.3.1"));
         JSONObject payload=obj("header",obj("pri","1","ts",System.currentTimeMillis()/1000.0,"tzm",480,"ver","0.0.50"));
         if(read==Read.POS)payload.put("body",obj("data",new JSONArray().put("chargePos").put("deebotPos")));
         if(read==Read.PLAN)payload.put("body",obj("data",obj("mid",mid,"type","0")));
         if(read==Read.TILE)payload.put("body",obj("data",obj("mid",mid,"type","ol","pieceIndex",index)));
-        if(read==null)payload.put("body",obj("data",obj("act","stop")));
-        JSONObject r=portal("iot/devmanager.do"+q,obj("cmdName",read==null?"move":read.cmd,"payload",payload,"payloadType","j","td","q",
+        if(read==null)payload.put("body",obj("data",args));
+        JSONObject r=portal("iot/devmanager.do"+q,obj("cmdName",read==null?action.cmd:read.cmd,"payload",payload,"payloadType","j","td","q",
             "toId",did,"toType",model,"toRes",d.getString("resource")));
         if(!"ok".equals(r.optString("ret")))throw new Failure("Servis "+number(r.optString("errno")));
         JSONObject resp=r.has("resp")?new JSONObject(r.get("resp").toString()):r;
         JSONObject b=resp.getJSONObject("body");
         if(b.optInt("code",0)!=0)throw new Failure("Robot "+number(b.optString("code")));
         if(read==null){
-            if(b.optInt("code",-1)!=0)throw new Failure("Robot dur komutunu doğrulamadı.");
+            if(b.optInt("code",-1)!=0)throw new Failure("Robot komutu doğrulamadı. Durumunu kontrol et.");
             return b;
         }
         return b.getJSONObject("data");

@@ -70,6 +70,54 @@ class Check extends Cloud {
             return obj("ret","ok","resp",obj("body",obj("code",0,"data",data)));
         }
     }
+    static class Controls extends Cloud {
+        String state="idle",taskState="idle",map="original",command;
+        int writes;
+        JSONObject sent;
+        Controls(){super("demo");uid="user";}
+        JSONObject request(String url,JSONObject body)throws Exception{
+            String name=body.getString("cmdName");
+            JSONObject value;
+            switch(name){
+                case "getCleanInfo_V2":value=obj("state",taskState);break;
+                case "getWorkState":value=obj("robotState",obj("state",state));break;
+                case "getWorkMode":value=obj("mode",1);break;
+                case "getCachedMapInfo":value=obj("info",new JSONArray().put(obj("mid",map,"built",1,"using",1)));break;
+                default:
+                    assert Arrays.asList("clean_V2","setWorkMode","charge").contains(name);
+                    command=name;writes++;
+                    sent=body.getJSONObject("payload").getJSONObject("body").getJSONObject("data");
+                    return obj("ret","ok","resp",obj("body",obj("code",0)));
+            }
+            return obj("ret","ok","resp",obj("body",obj("code",0,"data",value)));
+        }
+        void run(JSONObject d)throws Exception{
+            command(d,Action.AREA,-1000,500,1500,1,"original",()->true);
+            assert command.equals("clean_V2")&&sent.getJSONObject("content").getString("value").equals("-1750,-250,-250,1250");
+            command(d,Action.GO,200,-100,0,0,"original",()->true);
+            assert sent.getJSONObject("content").getString("type").equals("mapPoint");
+            assert sent.getJSONObject("content").getString("value").equals("200,-100");
+            command(d,Action.MODE,0,0,0,2,"",()->true);
+            assert command.equals("setWorkMode")&&sent.getInt("mode")==2;
+            state="cleaning";
+            try{command(d,Action.GO,200,-100,0,0,"original",()->true);throw new AssertionError();}catch(Failure expected){}
+            assert combined("Boşta",work(obj("robotState",obj("state",state)))).equals("Temizliyor");
+            state="idle";
+            try{command(d,Action.GO,1,2,0,0,"other",()->true);throw new AssertionError();}catch(Failure expected){}
+            try{command(d,Action.AREA,0,0,500,1,"original",()->true);throw new AssertionError();}catch(Failure expected){}
+            try{command(d,Action.AREA,0,0,1000,2,"original",()->true);throw new AssertionError();}catch(Failure expected){}
+            try{command(d,Action.GO,0,0,0,0,"original",()->false);throw new AssertionError();}catch(Failure expected){}
+            try{command(d,Action.RESUME,0,0,0,0,"",()->true);throw new AssertionError();}catch(Failure expected){}
+            assert writes==3;
+            for(Action a:new Action[]{Action.PAUSE,Action.RESUME,Action.END,Action.HOME}){
+                taskState="pause";
+                command(d,a,0,0,0,0,"",()->true);
+                assert sent.getString("act").equals(a==Action.PAUSE?"pause":a==Action.RESUME?"resume":a==Action.END?"stop":"go");
+            }
+            assert writes==7;
+            System.out.println("PASS: control payloads, map and mode checks, cancellation, busy rejection");
+        }
+    }
     public static void main(String[] args)throws Exception{
         Check c=new Check();
         c.login("demo@example.org","demoPassword","");
@@ -113,6 +161,7 @@ class Check extends Cloud {
         assert work(obj("stationState",obj("state","goCharging"))).equals("İstasyona dönüyor");
         StopFixture f=new StopFixture();
         JSONObject d=obj("class","tdb2j3","resource","test","did","test");
+        new Controls().run(d);
         assert !f.checkStop(d,()->true);
         f.idle=true;
         assert !f.checkStop(d,()->true);

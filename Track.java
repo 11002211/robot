@@ -15,6 +15,77 @@ final class Track extends View {
     boolean fresh;
     float angle,displayX,displayY,displayAngle;
     android.animation.ValueAnimator animator;
+    int tx,ty,size=1500;
+    boolean selected,selectable;
+    float zoom=1,panX,panY,ox,oy,ratio;
+    Runnable changed;
+    android.view.GestureDetector touch;
+    android.view.ScaleGestureDetector pinch;
+    void initTouch(Context ctx){
+        touch=new android.view.GestureDetector(ctx,new android.view.GestureDetector.SimpleOnGestureListener(){
+            public boolean onDown(android.view.MotionEvent e){return true;}
+            public boolean onSingleTapConfirmed(android.view.MotionEvent e){
+                if(selectable&&base!=null&&ratio>0){
+                    pick(Math.round((e.getX()-ox)/ratio),Math.round((oy-e.getY())/ratio));
+                    performClick();
+                }
+                return true;
+            }
+            public boolean onDoubleTap(android.view.MotionEvent e){
+                zoomAt(zoom>1?1:2.5f,e.getX(),e.getY());return true;
+            }
+            public boolean onScroll(android.view.MotionEvent a,android.view.MotionEvent b,float dx,float dy){
+                if(zoom>1&&!pinch.isInProgress()){panX-=dx;panY-=dy;clamp();invalidate();}
+                return true;
+            }
+        });
+        pinch=new android.view.ScaleGestureDetector(ctx,new android.view.ScaleGestureDetector.SimpleOnScaleGestureListener(){
+            public boolean onScale(android.view.ScaleGestureDetector detector){
+                zoomAt(zoom*detector.getScaleFactor(),detector.getFocusX(),detector.getFocusY());return true;
+            }
+        });
+    }
+    void clamp(){
+        float mx=(zoom-1)*getWidth()/2,my=(zoom-1)*getHeight()/2;
+        panX=Math.max(-mx,Math.min(mx,panX));panY=Math.max(-my,Math.min(my,panY));
+    }
+    void zoomAt(float target,float x,float y){
+        float z=Math.min(6,Math.max(1,target));
+        panX=(panX+getWidth()/2f-x)*z/zoom+x-getWidth()/2f;
+        panY=(panY+getHeight()/2f-y)*z/zoom+y-getHeight()/2f;
+        zoom=z;clamp();invalidate();
+    }
+    public boolean onTouchEvent(android.view.MotionEvent e){
+        if(base==null||!isEnabled())return false;
+        int a=e.getActionMasked();
+        if(a==0||e.getPointerCount()>1)getParent().requestDisallowInterceptTouchEvent(true);
+        if(a==1||a==3)getParent().requestDisallowInterceptTouchEvent(false);
+        pinch.onTouchEvent(e);touch.onTouchEvent(e);return true;
+    }
+    public boolean performClick(){super.performClick();return true;}
+    void pick(int x,int y){
+        if(!isEnabled()||!selectable||base==null)return;
+        if(!bounds.contains(x,-y)){
+            selected=false;invalidate();if(changed!=null)changed.run();
+            android.widget.Toast.makeText(getContext(),"Planın içinde bir nokta seç.",0).show();return;
+        }
+        selected=true;tx=x;ty=y;invalidate();if(changed!=null)changed.run();
+    }
+    void shift(int dx,int dy){
+        if(!selected){
+            if(trail.isEmpty())return;
+            pick(Math.round(displayX),Math.round(-displayY));
+        }
+        if(selected)pick(tx+dx,ty+dy);
+    }
+    void drawTarget(Canvas c,float scale){
+        if(!selected)return;
+        float x=tx*scale,y=-ty*scale,r=size*scale/2;
+        p.setStyle(Paint.Style.FILL);p.setColor(0x38fa7723);c.drawRect(x-r,y-r,x+r,y+r,p);
+        p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2*unit);p.setColor(0xffc24a0c);
+        c.drawRect(x-r,y-r,x+r,y+r,p);c.drawCircle(x,y,8*unit,p);
+        p.setStyle(Paint.Style.FILL);c.drawCircle(x,y,3*unit,p);
+    }
     void settle(){
         if(animator!=null)animator.cancel();
         if(!trail.isEmpty()){
@@ -22,13 +93,13 @@ final class Track extends View {
         }
         fresh=false;invalidate();
     }
-    Track(Context c){super(c);unit=getResources().getDisplayMetrics().density;setBackgroundColor(0xfff0f6f9);}
+    Track(Context c){super(c);initTouch(c);unit=getResources().getDisplayMetrics().density;setBackgroundColor(0xfff0f6f9);}
     void expand(float x,float y){
         if(bounds.isEmpty())bounds.set(x-1,y-1,x+1,y+1);
         else bounds.union(x,y);
     }
     void reset(){
-        settle();trail.clear();bounds.setEmpty();base=null;fresh=false;invalidate();
+        settle();zoom=1;panX=panY=0;selected=selectable=false;trail.clear();bounds.setEmpty();base=null;fresh=false;invalidate();
     }
     void setPlan(Plan plan){
         if(!plan.hasMap())return;
@@ -93,10 +164,13 @@ final class Track extends View {
         for(float x=w/2f% (24*unit);x<w;x+=24*unit)c.drawLine(x,0,x,h,p);
         for(float y=h/2f% (24*unit);y<h;y+=24*unit)c.drawLine(0,y,w,y,p);
         RectF all=new RectF(bounds);
-        for(float[] pt:trail)all.union(pt[0]-100,pt[1]-100,pt[0]+100,pt[1]+100);
+        if(base==null)for(float[] pt:trail)all.union(pt[0]-100,pt[1]-100,pt[0]+100,pt[1]+100);
         float scale=Math.min((w-48*unit)/Math.max(1500,all.width()),(h-48*unit)/Math.max(1500,all.height()));
-        c.translate(w/2f-all.centerX()*scale,h/2f-all.centerY()*scale);
+        ratio=scale*=zoom;
+        ox=w/2f-all.centerX()*scale+panX;oy=h/2f-all.centerY()*scale+panY;
+        c.translate(ox,oy);
         if(base!=null)c.drawBitmap(base,null,new RectF(bounds.left*scale,bounds.top*scale,bounds.right*scale,bounds.bottom*scale),null);
+        drawTarget(c,scale);
         if(trail.isEmpty())return;
         p.setStrokeWidth(3*unit);p.setColor(0xff00867b);p.setStyle(Paint.Style.STROKE);
         Path path=new Path();float x=0,y=0;
