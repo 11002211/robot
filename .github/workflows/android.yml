@@ -1,0 +1,45 @@
+name: Robot İz APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android • Derle ve doğrula
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Android SDK 34
+        run: |
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          echo "SDK=$ANDROID_HOME" >> "$GITHUB_ENV"
+      - name: Çevrimdışı istemci testleri
+        run: |
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$RUNNER_TEMP/json.jar"
+          javac -encoding UTF-8 -cp "$RUNNER_TEMP/json.jar:$SDK/platforms/android-34/android.jar" -d "$RUNNER_TEMP/classes" Cloud.java Envelope.java tests/Check.java
+          java -ea -cp "$RUNNER_TEMP/classes:$RUNNER_TEMP/json.jar" org.robot.iz.Check
+      - name: APK oluştur ve imzasını doğrula
+        run: |
+          export KEYSTORE="$RUNNER_TEMP/test.p12"
+          export KS_PASS="$(openssl rand -hex 24)"
+          trap 'rm -f "$KEYSTORE"' EXIT
+          keytool -genkeypair -alias robot -keystore "$KEYSTORE" -storepass:env KS_PASS -keyalg RSA -keysize 3072 -validity 3650 -dname "CN=Robot Iz CI"
+          rm -f Robot-Iz.apk
+          bash build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          path: Robot-Iz.apk
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
