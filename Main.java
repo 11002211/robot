@@ -94,7 +94,7 @@ public class Main extends Activity {
         status.setText(requestCode?"Kod isteniyor…":"Bağlanıyor…");
         worker.execute(()->{
             try{
-                if(requestCode){cloud.send(mail);ui(()->{busy(false);status.setText("Gelen kodu gir. Kodu kimseyle paylaşma.");});return;}
+                if(requestCode){cloud.send(mail);ui(()->{busy(false);code.requestFocus();status.setText("Gelen kodu gir. Kodu kimseyle paylaşma.");});return;}
                 cloud.login(mail,pass,otp);
                 List<JSONObject> devices=cloud.list();
                 if(devices.isEmpty())throw new Cloud.Failure("Uygun cihaz bulunamadı");
@@ -103,13 +103,14 @@ public class Main extends Activity {
                 String msg=error(e);
                 ui(()->{
                     busy(false);
-                    if("ECOVACS 1013".equals(msg)){
+                    if(e instanceof Cloud.NeedCode){
                         send.setVisibility(View.VISIBLE);code.setVisibility(View.VISIBLE);password.setVisibility(View.GONE);
-                        if(code.getVisibility()==View.VISIBLE)email.setEnabled(false);start.setText("Kodu doğrula ve bağlan");
+                        email.setEnabled(false);code.setEnabled(false);start.setEnabled(false);start.setText("Kodu doğrula ve bağlan");
                         status.setText("Yeni cihaz doğrulaması gerekiyor. Kod iste.");return;
                     }
-                    status.setText("Bağlantı tamamlanamadı");
-                    show("Robot İz 0.1 • TR\n"+cloud.step+" · "+msg);
+                    if(requestCode)status.setText("Kod gönderimi doğrulanamadı.");
+                    else status.setText("Bağlantı tamamlanamadı");
+                    show("Robot İz 0.2 • TR\n"+cloud.step+" · "+msg);
                 });
             }
         });
@@ -125,7 +126,7 @@ public class Main extends Activity {
             .setItems(names,(dlg,i)->{device=devices.get(i);scan();}).setNegativeButton("Çık",(dlg,i)->finish()).show();
     }
     void scan(){
-        show("Robot İz 0.1 • TR\nOturum ve cihaz listesi ✓");copy.setEnabled(false);
+        show("Robot İz 0.2 • TR\nOturum ve cihaz listesi ✓");copy.setEnabled(false);
         worker.execute(()->{
             boolean gotJob=false;int success=0;
             for(Cloud.Read read:Cloud.Read.values()){

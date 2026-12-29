@@ -5,9 +5,28 @@ class Check extends Cloud {
     Check(){super("00000000000000000000000000000000");}
     boolean offline,verify;
     JSONObject request(String url,JSONObject body)throws Exception{
-        if(url.contains("/user/login?")){
-            assert !url.contains("demoPassword") && url.contains("authSign=");
-            return obj("code",verify?"1013":"0000","data",obj("uid","user","accessToken","demo"));
+        if(url.contains("/common/getConfig?")){
+            java.security.KeyPairGenerator g=java.security.KeyPairGenerator.getInstance("RSA");
+            g.initialize(2048);
+            String key=Base64.getEncoder().encodeToString(g.generateKeyPair().getPublic().getEncoded());
+            return obj("code","0000","data",new JSONArray().put(obj("key","PUBLIC.KEY.CONFIG","value",obj("publicKey",key).toString())));
+        }
+        if(url.contains("/user/login2?")){
+            assert url.contains("/v2/private/") && url.contains("encryptPwd=") && url.contains("encryptAccount=");
+            assert !url.contains("demoPassword") && !url.contains("example.org") && url.contains("authSign=");
+            return obj("code","0000","data",verify?obj("loginResult","HIGH_RISK","riskTicket","test-ticket"):
+                obj("loginResult","SUCCESS","uid","user","accessToken","demo"));
+        }
+        if(url.contains("/user/sendEmailVerifyCode?")){
+            assert url.contains("/v1/private/") && url.contains("verifyType=EMAIL_LOGIN_RISK_CHECK");
+            assert url.contains("encryptEmail=") && !url.contains("example.org");
+            if(offline)return obj("code","0003");
+            return obj("code","0000","data",obj("verifyId","test-id"));
+        }
+        if(url.contains("/user/loginByRiskVerify?")){
+            assert url.contains("/v2/private/") && url.contains("riskTicket=test-ticket") && url.contains("verifyId=test-id");
+            if(!url.contains("verifyCode=123456"))return obj("code","1012");
+            return obj("code","0000","data",obj("uid","user","accessToken","demo"));
         }
         if(url.contains("/auth/getAuthCode?"))return obj("code","0000","data",obj("authCode","ticket"));
         assert url.startsWith("https://portal-as.ecouser.net/api/");
@@ -26,7 +45,15 @@ class Check extends Cloud {
         c.offline=true;
         try{c.probe(list.get(0),Read.POWER);throw new AssertionError();}catch(Failure e){assert e.getMessage().endsWith("4200");}
         c.verify=true;
-        try{c.login("demo@example.org","demoPassword","");throw new AssertionError();}catch(Failure e){assert e.getMessage().endsWith("1013");}
-        System.out.println("PASS: login, deduplication, query allowlist, offline, verification required");
+        String mail="demo@example.org";
+        try{c.login(mail,"demoPassword","");throw new AssertionError();}catch(NeedCode expected){}
+        try{c.send(mail);throw new AssertionError();}catch(Failure e){assert e.getMessage().endsWith("0003");}
+        c.offline=false;
+        c.send(mail);
+        try{c.login(mail,"","000000");throw new AssertionError();}catch(Failure e){assert e.getMessage().endsWith("1012");}
+        c.login(mail,"","123456");
+        assert c.list().size()==1;
+        try{c.send(mail);throw new AssertionError();}catch(Failure expected){}
+        System.out.println("PASS: login2, verification, resend error, code retry, query allowlist, offline");
     }
 }

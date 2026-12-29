@@ -14,6 +14,17 @@ class Cloud {
     final String id;
     String uid, step="Giriş";
     JSONObject auth;
+    private byte[] publicKey;
+    private String ticket, verification, pendingMail;
+    static final class NeedCode extends Failure {
+        private static final long serialVersionUID=1L;
+        NeedCode(){super("E-posta doğrulaması gerekiyor");}
+    }
+    private static String required(JSONObject o,String field)throws Failure{
+        Object v=o==null?null:o.opt(field);
+        if(!(v instanceof String)||((String)v).trim().isEmpty())throw new Failure("Eksik doğrulama bilgisi");
+        return (String)v;
+    }
     Cloud(String id){ this.id=id; }
     static class Failure extends Exception {
         private static final long serialVersionUID=1L;
@@ -78,34 +89,42 @@ class Cloud {
         if(!global){p.put("requestId",digest(UUID.randomUUID().toString()));p.put("authTimeZone","GMT-8");}
         TreeMap<String,String> all=global?fields("openId","global"):
             fields("lang","EN","country","tr","deviceId",id,"appCode","global_e",
-                   "appVersion","3.14.0","channel","google_play","deviceType","1");
+                   "appVersion","3.16.1","channel","google_play","deviceType","1");
         all.putAll(p);
         String key=global?"1520391491841":"1520391301804";
         StringBuilder sign=new StringBuilder(key);
         for(Map.Entry<String,String> e:all.entrySet())sign.append(e.getKey()).append('=').append(e.getValue());
         sign.append(global?"77ef58ce3afbe337da74aa8c5ab963a9":"6c319b2a5cd3e66e39159c2e28f2fce9");
         p.put("authSign",digest(sign.toString()));p.put("authAppkey",key);
+        boolean v2=endpoint.equals("user/login2")||endpoint.equals("user/loginByRiskVerify");
         String url=global?"https://gl-tr-openapi.ecovacs.com/v1/global/auth/getAuthCode":
-            "https://gl-tr-api.ecovacs.com/v1/private/tr/EN/"+id+"/global_e/3.14.0/google_play/1/"+endpoint;
+            "https://gl-tr-api.ecovacs.com/"+(v2?"v2":"v1")+"/private/tr/EN/"+id+"/global_e/3.16.1/google_play/1/"+endpoint;
         JSONObject r=request(url+query(p),null);
         String code=number(r.optString("code"));
         if(!code.equals("0000"))throw new Failure("ECOVACS "+code);
         return r.opt("data");
     }
-    String encrypted(String email)throws Exception{
+    String encrypted(String value)throws Exception{
+        if(publicKey==null)publicKey=loadKey();
+        return Base64.getEncoder().encodeToString(Envelope.wrap(publicKey,value.getBytes(UTF_8)));
+    }
+    byte[] loadKey()throws Exception{
         step="Doğrulama anahtarı";
         JSONArray config=(JSONArray)account("common/getConfig",fields("keys","PUBLIC.KEY.CONFIG"));
         for(int i=0;i<config.length();i++){
             JSONObject item=config.getJSONObject(i);
             if(!"PUBLIC.KEY.CONFIG".equals(item.optString("key")))continue;
             String key=new JSONObject(item.getString("value")).getString("publicKey");
-            return Base64.getEncoder().encodeToString(Envelope.wrap(Base64.getDecoder().decode(key),email.getBytes(UTF_8)));
+            return Base64.getDecoder().decode(key);
         }
         throw new Failure("Anahtar bulunamadı");
     }
     void send(String email)throws Exception{
+        if(ticket==null||!email.equals(pendingMail))throw new Failure("Yeniden giriş yap");
         String enc=encrypted(email);step="Kod isteği";
-        account("user/sendEmailVerifyCode",fields("encryptEmail",enc,"verifyType","EMAIL_VERIFY_DEVICE","supportChar","N","isForce","N"));
+        JSONObject reply=(JSONObject)account("user/sendEmailVerifyCode",fields("encryptEmail",enc,
+            "verifyType","EMAIL_LOGIN_RISK_CHECK","supportChar","N","isForce","N"));
+        verification=required(reply,"verifyId");
     }
     JSONObject portal(String path,JSONObject body)throws Exception{
         if(auth!=null)body.put("auth",auth);
@@ -114,16 +133,29 @@ class Cloud {
     void login(String email,String pass,String code)throws Exception{
         auth=null;step="Giriş";
         JSONObject info;
-        if(code.isEmpty())info=(JSONObject)account("user/login",fields("account",email,"password",digest(pass)));
-        else{
-            String enc=encrypted(email); step="Kod kontrolü";
-            info=(JSONObject)account("user/verifyDevice",fields("encryptAccount",enc,"backUpEmail","","verifyCode",code,
-                "model",android.os.Build.MODEL,"system","Android "+android.os.Build.VERSION.RELEASE));
+        if(code.isEmpty()){
+            ticket=verification=pendingMail=null;
+            String user=encrypted(email), secret=encrypted(pass);
+            step="Giriş v2";
+            info=(JSONObject)account("user/login2",fields("encryptAccount",user,"encryptPwd",secret));
+            String result=required(info,"loginResult");
+            if("HIGH_RISK".equals(result)){
+                ticket=required(info,"riskTicket");
+                pendingMail=email;
+                throw new NeedCode();
+            }
+            if(!"SUCCESS".equals(result))throw new Failure("Giriş kabul edilmedi");
+        }else{
+            step="Kod kontrolü";
+            if(ticket==null||!email.equals(pendingMail)||verification==null)throw new Failure("Önce kod iste");
+            info=(JSONObject)account("user/loginByRiskVerify",fields("encryptEmail",encrypted(email),
+                "riskTicket",ticket,"verifyId",verification,"verifyCode",code.trim()));
         }
+        ticket=verification=pendingMail=null;
         step="Oturum";uid=info.getString("uid");
-        JSONObject ticket=(JSONObject)account("auth",fields("uid",uid,"accessToken",info.getString("accessToken"),"bizType","ECOVACS_IOT","deviceId",id));
+        JSONObject authReply=(JSONObject)account("auth",fields("uid",uid,"accessToken",info.getString("accessToken"),"bizType","ECOVACS_IOT","deviceId",id));
         step="Robot servisi";
-        JSONObject r=portal("users/user.do",obj("edition","ECOGLOBLE","userId",uid,"token",ticket.getString("authCode"),
+        JSONObject r=portal("users/user.do",obj("edition","ECOGLOBLE","userId",uid,"token",authReply.getString("authCode"),
             "realm","ecouser.net","resource",id,"org","ECOWW","last","","country","TR","todo","loginByItToken"));
         uid=r.getString("userId");
         auth=obj("with","users","userid",uid,"realm","ecouser.net","resource",id,"token",r.getString("token"));
