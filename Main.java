@@ -21,6 +21,7 @@ public class Main extends Activity {
     TextView status,report,local;
     Cloud cloud;
     JSONObject device;
+    List<JSONObject> initial;
     String summary="";
     int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     LinearLayout box(LinearLayout parent,int color){
@@ -110,7 +111,7 @@ public class Main extends Activity {
                     }
                     if(requestCode)status.setText("Kod gönderimi doğrulanamadı.");
                     else status.setText("Bağlantı tamamlanamadı");
-                    show("Robot İz 0.2 • TR\n"+cloud.step+" · "+msg);
+                    show("Robot İz 0.3 • TR\n"+cloud.step+" · "+msg);
                 });
             }
         });
@@ -118,16 +119,43 @@ public class Main extends Activity {
     void show(String s){summary=s;report.setText(s);results.setVisibility(View.VISIBLE);}
     void choose(List<JSONObject> devices){
         form.setVisibility(View.GONE);email.setText("");status.setText("Bağlandı. T50S OMNI cihazını seç.");
+        initial=devices;
+        JSONObject first=devices.get(0);
+        boolean same=true;
+        for(JSONObject d:devices)if(!Cloud.related(d,first))same=false;
+        if(same){device=first;scan();return;}
         String[] names=new String[devices.size()];
         for(int i=0;i<names.length;i++){
-            JSONObject d=devices.get(i);names[i]=d.optString("nick")+"   "+d.optString("deviceName",d.optString("name","Cihaz "+(i+1)));
+            JSONObject d=devices.get(i);
+            names[i]="#"+(i+1)+"  "+Cloud.title(d)+"  ·  "+Cloud.state(d);
         }
-        new AlertDialog.Builder(this).setTitle("Hangi cihazı okuyalım?").setCancelable(false)
+        new AlertDialog.Builder(this).setTitle("Aynı adlı kayıtlar birlikte sınanır").setCancelable(false)
             .setItems(names,(dlg,i)->{device=devices.get(i);scan();}).setNegativeButton("Çık",(dlg,i)->finish()).show();
     }
+    void finishScan(String message){
+        status.setText(message);copy.setEnabled(true);
+        button(results,"Tekrar ölç",()->{results.removeViewAt(results.getChildCount()-1);local.setText("");scan();});
+    }
     void scan(){
-        show("Robot İz 0.2 • TR\nOturum ve cihaz listesi ✓");copy.setEnabled(false);
+        show("Robot İz 0.3 • TR\nOturum ve cihaz listesi ✓");copy.setEnabled(false);
+        status.setText("Cihaz kayıtları ve bağlantı sınanıyor…");
         worker.execute(()->{
+            Cloud.Match match;
+            try{
+                List<JSONObject> devices=initial;
+                initial=null;
+                if(devices==null)devices=cloud.refresh();
+                match=cloud.resolve(devices,device);
+            }catch(Exception e){
+                String msg=error(e);
+                ui(()->{show(summary+"\nBağlantı · "+msg);finishScan("Bağlantı tamamlanamadı");});
+                return;
+            }
+            ui(()->show(summary+match.report.toString()));
+            if(match.device==null){
+                ui(()->finishScan("Pil yanıtı alınamadı • Raporu kopyala"));return;
+            }
+            device=match.device;
             boolean gotJob=false;int success=0;
             for(Cloud.Read read:Cloud.Read.values()){
                 if(Thread.currentThread().isInterrupted())return;
@@ -135,20 +163,19 @@ public class Main extends Activity {
                 ui(()->status.setText(read.label+" okunuyor…"));
                 long t=System.nanoTime();
                 try{
-                    JSONObject d=cloud.probe(device,read);
+                    JSONObject d=read==Cloud.Read.POWER?match.battery:cloud.probe(device,read);
                     String s=describe(read,d);
                     if(read==Cloud.Read.JOB)gotJob=true;
                     long ms=(System.nanoTime()-t)/1000000;
                     success++;
-                    ui(()->show(summary+"\n"+read.label+" · "+s+"  ("+ms+" ms)"));
+                    ui(()->show(summary+"\n"+read.label+" · "+s+(read==Cloud.Read.POWER?"":"  ("+ms+" ms)")));
                 }catch(Exception e){
                     String msg=error(e);
                     ui(()->show(summary+"\n"+read.label+" · "+msg));
                 }
             }
             int count=success;
-            ui(()->{status.setText("Test bitti • "+count+"/5 yanıt okundu");copy.setEnabled(true);
-                button(results,"Tekrar ölç",()->{results.removeViewAt(results.getChildCount()-1);local.setText("");scan();});});
+            ui(()->finishScan("Test bitti • "+count+"/5 yanıt okundu"));
         });
     }
     String describe(Cloud.Read read,JSONObject data)throws Exception{

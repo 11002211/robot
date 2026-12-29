@@ -3,7 +3,8 @@ import org.json.*;
 import java.util.*;
 class Check extends Cloud {
     Check(){super("00000000000000000000000000000000");}
-    boolean offline,verify;
+    boolean offline,verify,pair,euOnline;
+    int tries;
     JSONObject request(String url,JSONObject body)throws Exception{
         if(url.contains("/common/getConfig?")){
             java.security.KeyPairGenerator g=java.security.KeyPairGenerator.getInstance("RSA");
@@ -29,11 +30,24 @@ class Check extends Cloud {
             return obj("code","0000","data",obj("uid","user","accessToken","demo"));
         }
         if(url.contains("/auth/getAuthCode?"))return obj("code","0000","data",obj("authCode","ticket"));
-        assert url.startsWith("https://portal-as.ecouser.net/api/");
+        boolean eu=url.startsWith("https://portal-eu.ecouser.net/api/");
+        assert eu||url.startsWith("https://portal-as.ecouser.net/api/");
         if("loginByItToken".equals(body.optString("todo")))return obj("userId","user","token","session");
         assert body.getJSONObject("auth").getString("token").equals("session");
+        if(pair&&body.has("todo")){
+            JSONArray records=new JSONArray();
+            for(String did:new String[]{"one","two"})records.put(obj("did",did,"class","test","resource",eu?"fresh":"old",
+                "deviceName","T50S","status",eu&&did.equals("two")?1:0,"service",obj("mqs","api-ngiot.dc-eu.ww.ecouser.net")));
+            return obj("devices",records);
+        }
         if(body.has("todo"))return obj("devices",new JSONArray().put(obj("did","demo","resource","test","class","test")));
         assert Arrays.asList("getBattery","getChargeState","getPos","getCleanInfo","getCleanInfo_V2","getCachedMapInfo").contains(body.getString("cmdName"));
+        if(pair){
+            tries++;
+            assert body.getString("cmdName").equals("getBattery");
+            assert body.getString("toRes").equals(eu?"fresh":"old");
+            offline=!eu||!euOnline||!body.getString("toId").equals("two");
+        }
         if(offline)return obj("ret","fail","errno",4200);
         return obj("ret","ok","resp",obj("body",obj("code",0,"data",obj("value",84))));
     }
@@ -54,6 +68,20 @@ class Check extends Cloud {
         c.login(mail,"","123456");
         assert c.list().size()==1;
         try{c.send(mail);throw new AssertionError();}catch(Failure expected){}
+        c.pair=true;
+        List<JSONObject> records=c.list();
+        assert records.size()==2;
+        Match failed=c.resolve(records,records.get(0));
+        assert failed.device==null && c.tries==4;
+        assert failed.report.toString().contains("4200") && !failed.report.toString().contains("one");
+        c.euOnline=true;c.tries=0;
+        c.verify=false;
+        c.login(mail,"demoPassword","");
+        Match ok=c.resolve(records,records.get(0));
+        assert c.tries==3 && "EU".equals(c.region) && "two".equals(ok.device.getString("did"));
+        assert ok.battery.getInt("value")==84;
+        c.resolve(c.refresh(),ok.device);
+        assert c.tries==4;
         System.out.println("PASS: login2, verification, resend error, code retry, query allowlist, offline");
     }
 }

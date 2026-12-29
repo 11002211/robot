@@ -126,9 +126,17 @@ class Cloud {
             "verifyType","EMAIL_LOGIN_RISK_CHECK","supportChar","N","isForce","N"));
         verification=required(reply,"verifyId");
     }
+    private String accountUid, accountToken;
+    String region="AS";
+    private void switchPortal(String target)throws Exception{
+        if(!target.equals("EU")&&!target.equals("AS"))throw new Failure("Bölge bilinmiyor");
+        region=target;auth=null;
+        openPortal();
+    }
     JSONObject portal(String path,JSONObject body)throws Exception{
         if(auth!=null)body.put("auth",auth);
-        return request("https://portal-as.ecouser.net/api/"+path,body);
+        String base=region.equals("EU")?"https://portal-eu.ecouser.net/api/":"https://portal-as.ecouser.net/api/";
+        return request(base+path,body);
     }
     void login(String email,String pass,String code)throws Exception{
         auth=null;step="Giriş";
@@ -152,13 +160,21 @@ class Cloud {
                 "riskTicket",ticket,"verifyId",verification,"verifyCode",code.trim()));
         }
         ticket=verification=pendingMail=null;
-        step="Oturum";uid=info.getString("uid");
-        JSONObject authReply=(JSONObject)account("auth",fields("uid",uid,"accessToken",info.getString("accessToken"),"bizType","ECOVACS_IOT","deviceId",id));
+        step="Oturum";accountUid=info.getString("uid");accountToken=info.getString("accessToken");
+        switchPortal("AS");
+    }
+    private void openPortal()throws Exception{
+        uid=accountUid;
+        JSONObject authReply=(JSONObject)account("auth",fields("uid",uid,"accessToken",accountToken,"bizType","ECOVACS_IOT","deviceId",id));
         step="Robot servisi";
         JSONObject r=portal("users/user.do",obj("edition","ECOGLOBLE","userId",uid,"token",authReply.getString("authCode"),
             "realm","ecouser.net","resource",id,"org","ECOWW","last","","country","TR","todo","loginByItToken"));
         uid=r.getString("userId");
         auth=obj("with","users","userid",uid,"realm","ecouser.net","resource",id,"token",r.getString("token"));
+    }
+    List<JSONObject> refresh()throws Exception{
+        if(auth==null)switchPortal("AS");
+        return list();
     }
     List<JSONObject> list()throws Exception{
         step="Cihaz listesi";
@@ -171,12 +187,92 @@ class Cloud {
                 ok=true;
                 for(int i=0;i<devices.length();i++){
                     JSONObject d=devices.getJSONObject(i);
-                    if(d.has("class")&&d.has("resource")&&d.has("did"))found.putIfAbsent(d.getString("did"),d);
+                    if(!valid(d,"class")||!valid(d,"resource")||!valid(d,"did"))continue;
+                    String key=new JSONArray().put(d.getString("did")).put(d.getString("class")).put(d.getString("resource")).toString();
+                    JSONObject old=found.get(key);
+                    d.put("_src",global?"G":"L");
+                    if(old==null)found.put(key,d);
+                    else{
+                        old.put("_src","G+L");
+                        if(d.has("status"))old.put("status",d.get("status"));
+                        if(!old.has("service")&&d.has("service"))old.put("service",d.get("service"));
+                    }
                 }
             }catch(Exception e){last=e;}
         }
         if(!ok)throw last;
         return new ArrayList<>(found.values());
+    }
+    static boolean valid(JSONObject d,String key){
+        return d.opt(key) instanceof String&&!d.optString(key).trim().isEmpty();
+    }
+    static String title(JSONObject d){
+        String name=d.optString("deviceName","").trim();
+        return name.isEmpty()?d.optString("nick","").trim():name;
+    }
+    static String hint(JSONObject d){
+        JSONObject service=d.optJSONObject("service");
+        if(service!=null)for(String key:new String[]{"mqs","jmq"}){
+            String host=service.optString(key).toLowerCase(Locale.ROOT);
+            for(String zone:new String[]{"eu","as","tr","na","ww","ru"})
+                if(host.contains("dc-"+zone+".")||host.contains("ngiot-"+zone+"."))return zone.toUpperCase(Locale.ROOT);
+        }
+        return "?";
+    }
+    static String state(JSONObject d){
+        int flag=d.optInt("status",-1);
+        return flag==1?"açık":flag==0?"kapalı":"?";
+    }
+    static final class Match {
+        JSONObject device, battery;
+        final StringBuilder report=new StringBuilder();
+    }
+    static boolean related(JSONObject d,JSONObject selected){
+        return (selected==d ||
+            selected.optString("did").equals(d.optString("did")) ||
+            (!title(selected).isEmpty()&&title(selected).equalsIgnoreCase(title(d))));
+    }
+    Match resolve(List<JSONObject> devices,JSONObject selected)throws Exception{
+        Match m=new Match();
+        String first=region;
+        Set<String> ids=new HashSet<>();
+        for(JSONObject d:devices)if(related(d,selected))ids.add(d.getString("did"));
+        for(int round=0;round<2;round++){
+            if(round==1){
+                try{
+                    switchPortal(first.equals("AS")?"EU":"AS");
+                    devices=list();
+                }catch(Exception e){
+                    m.report.append("\n").append(region).append(" · Bölge oturumu veya liste alınamadı");
+                    break;
+                }
+            }
+            List<JSONObject> candidates=new ArrayList<>();
+            for(JSONObject d:devices)if(ids.contains(d.getString("did"))||related(d,selected))candidates.add(d);
+            candidates.sort(Comparator.comparingInt((JSONObject d)->d.optInt("status",0)==1?0:1));
+            m.report.append("\n").append(region).append(" · ").append(candidates.size()).append(" kayıt");
+            boolean offline=candidates.isEmpty();
+            int i=0;
+            for(JSONObject d:candidates){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+                if(i>=6)break;
+                m.report.append("\n#").append(++i).append(" ").append(d.optString("_src"))
+                    .append(" · ").append(state(d)).append(" · yön ").append(hint(d)).append(" · ");
+                try{
+                    JSONObject battery=probe(d,Read.POWER);
+                    int value=battery.getInt("value");
+                    if(value<0||value>100)throw new Failure("Pil verisi geçersiz");
+                    m.battery=battery;m.device=d;m.report.append("yanıt ✓");
+                    return m;
+                }catch(Failure e){
+                    m.report.append(e.getMessage());
+                    if("Servis 4200".equals(e.getMessage()))offline=true;
+                }catch(IOException e){m.report.append("Ağ hatası");}
+                catch(JSONException e){m.report.append("Yanıt biçimi");}
+            }
+            if(!offline)break;
+        }
+        return m;
     }
     enum Read {
         POWER("Pil","getBattery"), DOCK("Şarj","getChargeState"), JOB("Görev","getCleanInfo_V2"),
