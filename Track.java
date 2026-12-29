@@ -13,14 +13,22 @@ final class Track extends View {
     final int[] palette={0xffc8e8e4,0xffc4dafa,0xffffe1ac,0xffdad3f6,0xffb8dfef};
     Bitmap base;
     boolean fresh;
-    float angle;
+    float angle,displayX,displayY,displayAngle;
+    android.animation.ValueAnimator animator;
+    void settle(){
+        if(animator!=null)animator.cancel();
+        if(!trail.isEmpty()){
+            float[] end=trail.get(trail.size()-1);displayX=end[0];displayY=end[1];displayAngle=angle;
+        }
+        fresh=false;invalidate();
+    }
     Track(Context c){super(c);unit=getResources().getDisplayMetrics().density;setBackgroundColor(0xfff0f6f9);}
     void expand(float x,float y){
         if(bounds.isEmpty())bounds.set(x-1,y-1,x+1,y+1);
         else bounds.union(x,y);
     }
     void reset(){
-        trail.clear();bounds.setEmpty();base=null;fresh=false;invalidate();
+        settle();trail.clear();bounds.setEmpty();base=null;fresh=false;invalidate();
     }
     void setPlan(Plan plan){
         if(!plan.hasMap())return;
@@ -56,9 +64,27 @@ final class Track extends View {
         invalidate();
     }
     void position(int x,int y,float a){
-        trail.add(new float[]{x,-(float)y});
+        if(animator!=null)animator.cancel();
+        final float sx=displayX,sy=displayY,sa=displayAngle;
+        boolean transition=fresh&&!trail.isEmpty()&&Math.hypot(x-sx,-y-sy)<1300;
+        if(!trail.isEmpty()){
+            float[] end=trail.get(trail.size()-1);
+            if(end[0]==x&&end[1]==-y&&angle==a){fresh=true;displayX=x;displayY=-y;displayAngle=a;invalidate();return;}
+        }
+        trail.add(new float[]{x,-(float)y,transition?1:0});
         if(trail.size()>300)trail.remove(0);
-        angle=a;fresh=true;invalidate();
+        angle=a;fresh=true;
+        if(!transition){displayX=x;displayY=-y;displayAngle=a;invalidate();return;}
+        animator=android.animation.ValueAnimator.ofFloat(0,1);
+        animator.setDuration(650);
+        animator.setInterpolator(new android.view.animation.LinearInterpolator());
+        animator.addUpdateListener(v->{
+            float f=(float)v.getAnimatedValue();
+            displayX=sx+(x-sx)*f;displayY=sy+(-y-sy)*f;
+            displayAngle=Float.isNaN(sa)?a:sa+Cloud.turn(sa,a)*f;
+            invalidate();
+        });
+        animator.start();
     }
     protected void onDraw(Canvas c){
         super.onDraw(c);
@@ -76,13 +102,14 @@ final class Track extends View {
         Path path=new Path();float x=0,y=0;
         for(int i=0;i<trail.size();i++){
             float[] pt=trail.get(i);x=pt[0]*scale;y=pt[1]*scale;
-            if(i==0)path.moveTo(x,y);else path.lineTo(x,y);
+            if(i==trail.size()-1){x=displayX*scale;y=displayY*scale;}
+            if(i==0||pt[2]==0)path.moveTo(x,y);else path.lineTo(x,y);
         }
         c.drawPath(path,p);c.translate(x,y);c.scale(unit,unit);
         p.setStyle(Paint.Style.FILL);p.setColor(0x302361db);c.drawCircle(0,0,20,p);
         p.setColor(-1);c.drawCircle(0,0,14,p);p.setColor(fresh?0xff205adc:0xff647488);c.drawCircle(0,0,11,p);
         p.setColor(-1);
-        if(Float.isNaN(angle)){c.drawCircle(0,0,3,p);return;}
-        c.rotate(-angle);path.reset();path.moveTo(8,0);path.lineTo(-5,-6);path.lineTo(-2,0);path.lineTo(-5,6);path.close();c.drawPath(path,p);
+        if(Float.isNaN(displayAngle)){c.drawCircle(0,0,3,p);return;}
+        c.rotate(-displayAngle);path.reset();path.moveTo(8,0);path.lineTo(-5,-6);path.lineTo(-2,0);path.lineTo(-5,6);path.close();c.drawPath(path,p);
     }
 }

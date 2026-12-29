@@ -322,7 +322,7 @@ class Cloud {
         LEGACY("Görev","getCleanInfo"), MAP("Haritalar","getCachedMapInfo"), POS("Konum","getPos"),
         MODE("Temizlik modu","getWorkMode"), FAN("Emiş","getSpeed"), WATER("Su akışı","getWaterInfo"),
         LOCK("Çocuk kilidi","getChildLock"), PLAN("Kat planı","getMapInfo_V2"),
-        MAJOR("Harita dizini","getMajorMap"), TILE("Harita parçası","getMinorMap");
+        WORK("Çalışma","getWorkState"), MAJOR("Harita dizini","getMajorMap"), TILE("Harita parçası","getMinorMap");
         final String label,cmd;
         Read(String l,String c){label=l;cmd=c;}
     }
@@ -330,18 +330,74 @@ class Cloud {
         return probe(d,read,"",0);
     }
     JSONObject probe(JSONObject d,Read read,String mid,int index)throws Exception{
+        Objects.requireNonNull(read);
+        return exchange(d,read,mid,index);
+    }
+    static String task(JSONObject d){
+        JSONObject clean=d.optJSONObject("cleanState");
+        String motion=clean==null?"":clean.optString("motionState");
+        if("alert".equals(d.optString("trigger")))return "Robot uyarısı";
+        if("pause".equals(motion))return "Duraklatıldı";
+        if("goCharging".equals(motion))return "İstasyona dönüyor";
+        if("working".equals(motion))return "Temizliyor";
+        switch(d.optString("state")){
+            case "idle":return "Boşta";
+            case "washing":return "Yıkama";
+            case "clean":case "cleaning":return "Temizliyor";
+            case "pause":case "paused":return "Duraklatıldı";
+            case "returning":case "goCharging":return "İstasyona dönüyor";
+            default:return "Görev tanınmadı";
+        }
+    }
+    static String work(JSONObject d){
+        JSONObject bot=d.optJSONObject("robotState"),station=d.optJSONObject("stationState");
+        switch(station==null?"":station.optString("state")){
+            case "goEmptying":case "goCharging":return "İstasyona dönüyor";
+            case "washing":return "Paspas yıkanıyor";
+            case "drying":return "Paspas kurutuluyor";
+            case "emptying":return "Hazne boşaltılıyor";
+        }
+        if(bot==null)return "";
+        switch(bot.optString("state")){
+            case "cleaning":return "Temizliyor";
+            case "idle":return "Boşta";
+            case "pause":case "paused":return "Duraklatıldı";
+            default:return "";
+        }
+    }
+    static int interval(long latency){
+        return (int)Math.min(3000,Math.max(850,latency*2));
+    }
+    static float turn(float a,float b){
+        return (float)Math.IEEEremainder(b-a,360.0);
+    }
+    boolean checkStop(JSONObject d,java.util.function.BooleanSupplier active)throws Exception{
+        if(!active.getAsBoolean()||!"tdb2j3".equals(d.optString("class")))return false;
+        if(!"Boşta".equals(task(probe(d,Read.JOB))))return false;
+        if(!active.getAsBoolean()||probe(d,Read.DOCK).optInt("isCharging",-1)!=1)return false;
+        if(!active.getAsBoolean()||Thread.currentThread().isInterrupted())return false;
+        exchange(d,null,"",0);
+        return true;
+    }
+    // No direction parameter is accepted. Only checkStop can issue the fixed stop request.
+    private JSONObject exchange(JSONObject d,Read read,String mid,int index)throws Exception{
         String model=d.getString("class"),did=d.getString("did");
         String q=query(fields("mid",model,"did",did,"td","q","u",uid,"cv","1.67.3","t","a","av","1.3.1"));
         JSONObject payload=obj("header",obj("pri","1","ts",System.currentTimeMillis()/1000.0,"tzm",480,"ver","0.0.50"));
         if(read==Read.POS)payload.put("body",obj("data",new JSONArray().put("chargePos").put("deebotPos")));
         if(read==Read.PLAN)payload.put("body",obj("data",obj("mid",mid,"type","0")));
         if(read==Read.TILE)payload.put("body",obj("data",obj("mid",mid,"type","ol","pieceIndex",index)));
-        JSONObject r=portal("iot/devmanager.do"+q,obj("cmdName",read.cmd,"payload",payload,"payloadType","j","td","q",
+        if(read==null)payload.put("body",obj("data",obj("act","stop")));
+        JSONObject r=portal("iot/devmanager.do"+q,obj("cmdName",read==null?"move":read.cmd,"payload",payload,"payloadType","j","td","q",
             "toId",did,"toType",model,"toRes",d.getString("resource")));
         if(!"ok".equals(r.optString("ret")))throw new Failure("Servis "+number(r.optString("errno")));
         JSONObject resp=r.has("resp")?new JSONObject(r.get("resp").toString()):r;
         JSONObject b=resp.getJSONObject("body");
         if(b.optInt("code",0)!=0)throw new Failure("Robot "+number(b.optString("code")));
+        if(read==null){
+            if(b.optInt("code",-1)!=0)throw new Failure("Robot dur komutunu doğrulamadı.");
+            return b;
+        }
         return b.getJSONObject("data");
     }
 }

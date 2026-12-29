@@ -41,7 +41,7 @@ class Check extends Cloud {
             return obj("devices",records);
         }
         if(body.has("todo"))return obj("devices",new JSONArray().put(obj("did","demo","resource","test","class","test")));
-        assert Arrays.asList("getBattery","getChargeState","getPos","getCleanInfo","getCleanInfo_V2","getCachedMapInfo","getWorkMode","getSpeed","getWaterInfo","getChildLock","getMapInfo_V2","getMajorMap","getMinorMap").contains(body.getString("cmdName"));
+        assert Arrays.asList("getBattery","getChargeState","getPos","getCleanInfo","getCleanInfo_V2","getCachedMapInfo","getWorkMode","getSpeed","getWaterInfo","getChildLock","getMapInfo_V2","getMajorMap","getMinorMap","getWorkState").contains(body.getString("cmdName"));
         if(pair){
             tries++;
             assert body.getString("cmdName").equals("getBattery");
@@ -50,6 +50,25 @@ class Check extends Cloud {
         }
         if(offline)return obj("ret","fail","errno",4200);
         return obj("ret","ok","resp",obj("body",obj("code",0,"data",obj("value",84))));
+    }
+    static class StopFixture extends Cloud {
+        boolean idle, charging, missing;
+        int commands;
+        StopFixture(){super("test");uid="demo";}
+        JSONObject request(String url,JSONObject body)throws Exception{
+            String name=body.getString("cmdName");
+            JSONObject data;
+            if(name.equals("getCleanInfo_V2"))data=obj("state",idle?"idle":"clean");
+            else if(name.equals("getChargeState"))data=obj("isCharging",charging?1:0);
+            else {
+                assert "move".equals(name);
+                JSONObject args=body.getJSONObject("payload").getJSONObject("body").getJSONObject("data");
+                assert args.length()==1 && args.getString("act").equals("stop");
+                commands++;
+                return obj("ret","ok","resp",obj("body",missing?obj():obj("code",0)));
+            }
+            return obj("ret","ok","resp",obj("body",obj("code",0,"data",data)));
+        }
     }
     public static void main(String[] args)throws Exception{
         Check c=new Check();
@@ -87,6 +106,23 @@ class Check extends Cloud {
         assert !friendly(new Failure("Servis 4200")).contains("4200");
         assert setting(Read.MODE,obj("mode",3)).equals("Süpürüp silme");
         assert setting(Read.LOCK,obj("on",1)).equals("Açık");
+        assert interval(220)==850 && interval(650)==1300 && interval(4900)==3000;
+        assert turn(355,5)==10 && turn(5,355)==-10;
+        assert task(obj("state","idle","cleanState",obj("motionState","working"))).equals("Temizliyor");
+        assert work(obj("robotState",obj("state","cleaning"))).equals("Temizliyor");
+        assert work(obj("stationState",obj("state","goCharging"))).equals("İstasyona dönüyor");
+        StopFixture f=new StopFixture();
+        JSONObject d=obj("class","tdb2j3","resource","test","did","test");
+        assert !f.checkStop(d,()->true);
+        f.idle=true;
+        assert !f.checkStop(d,()->true);
+        f.charging=true;
+        assert !f.checkStop(d,()->false);
+        assert !f.checkStop(obj("class","other"),()->true);
+        assert f.commands==0;
+        assert f.checkStop(d,()->true) && f.commands==1;
+        f.missing=true;
+        try{f.checkStop(d,()->true);throw new AssertionError();}catch(Failure expected){}
         System.out.println("PASS: login2, verification, resend error, code retry, query allowlist, offline");
     }
 }
